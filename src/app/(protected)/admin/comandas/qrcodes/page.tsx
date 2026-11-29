@@ -1,4 +1,4 @@
-/* O SVG injetado vem do bwip-js a partir do nosso próprio link assinado; não há conteúdo de terceiros aqui. */
+/* Os SVGs injetados vêm do bwip-js a partir do nosso próprio link assinado e do número da comanda; não há conteúdo de terceiros aqui. */
 import { headers } from "next/headers";
 import bwipjs from "bwip-js";
 import { Store } from "lucide-react";
@@ -8,6 +8,7 @@ import { EmptyState, PageHeader } from "@/components/ui";
 import { pool } from "@/db";
 import { AppError } from "@/lib/errors";
 import { requireUser } from "@/modules/auth/session";
+import { comandaCode } from "@/lib/scan";
 import { getComandaSettings } from "@/modules/comandas/service";
 import { comandaLink, publicBaseUrl } from "@/modules/comandas/token";
 
@@ -15,7 +16,7 @@ export const dynamic = "force-dynamic";
 
 export default async function ComandaQrPage() {
   const user = await requireUser("ADMIN");
-  const header = <PageHeader eyebrow="Operação" title="QR Codes das comandas" description="Imprima e recorte: cada QR Code abre a tela de pedidos da comanda dele."/>;
+  const header = <PageHeader eyebrow="Operação" title="QR Codes das comandas" description="Imprima e recorte: o QR Code abre a tela de pedidos da comanda; o código de barras é para o caixa ler com a pistola."/>;
   if (user.consolidated) return <div className="section-gap">{header}<ComandaTabs active="qrcodes" isAdmin/><EmptyState icon={Store} title="Escolha uma loja" description="Os QR Codes são de cada loja. Escolha a loja no seletor do menu."/></div>;
   const requestHeaders = await headers();
   const base = publicBaseUrl(requestHeaders);
@@ -23,12 +24,14 @@ export default async function ComandaQrPage() {
   const storeName = user.stores.find((store) => store.id === user.activeStoreId)?.name ?? "";
   const comandas = (await pool.query<{ id: string; number: number; token_version: number }>("SELECT id,number,token_version FROM comandas WHERE active ORDER BY number")).rows;
 
-  let cards: { id: string; number: number; svg: string; link: string }[] = [];
+  let cards: { id: string; number: number; svg: string; barcode: string; link: string }[] = [];
   let problem: string | null = null;
   try {
     cards = comandas.map((comanda) => {
       const link = comandaLink(comanda.id, comanda.token_version, requestHeaders);
-      return { id: comanda.id, number: comanda.number, link, svg: bwipjs.toSVG({ bcid: "qrcode", text: link, eclevel: "M", scale: 4, backgroundcolor: "FFFFFF" }) };
+      return { id: comanda.id, number: comanda.number, link, svg: bwipjs.toSVG({ bcid: "qrcode", text: link, eclevel: "M", scale: 4, backgroundcolor: "FFFFFF" }),
+        // Code 128 (1D): qualquer pistola lê, inclusive as que não leem QR.
+        barcode: bwipjs.toSVG({ bcid: "code128", text: comandaCode(comanda.number), height: 9, scale: 2, paddingwidth: 10, includetext: true, textxalign: "center", backgroundcolor: "FFFFFF" }) };
     });
   } catch (error) { problem = error instanceof AppError ? error.message : "Não foi possível gerar os QR Codes."; }
 
@@ -46,6 +49,7 @@ export default async function ComandaQrPage() {
         <p className="qr-number"><small>COMANDA</small>{card.number}</p>
         <div className="qr-code" dangerouslySetInnerHTML={{ __html: card.svg }}/>
         <p className="qr-hint">Escaneie para pedir pelo celular</p>
+        <div className="qr-barcode" role="img" aria-label={`Código do caixa ${comandaCode(card.number)}`} dangerouslySetInnerHTML={{ __html: card.barcode }}/>
       </article>)}</section>
     </>}
   </div>;

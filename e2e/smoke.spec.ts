@@ -626,7 +626,7 @@ test.describe.serial("fluxos essenciais", () => {
     await expect(page.getByText(/Cardápio salvo/)).toBeVisible();
 
     await page.goto("/admin/comandas/qrcodes");
-    await expect(page.locator(".qr-card").filter({ hasText: String(number) }).locator("svg")).toBeVisible();
+    await expect(page.locator(".qr-card").filter({ hasText: String(number) }).locator(".qr-code svg")).toBeVisible();
     await expect(page.getByRole("button", { name: "Imprimir QR Codes" })).toBeVisible();
 
     // 2. o balcão abre a comanda para um cliente sem cadastro (cadastro provisório)
@@ -730,6 +730,196 @@ test.describe.serial("fluxos essenciais", () => {
     await expect(page.getByRole("status").filter({ hasText: "Localização preenchida" })).toBeVisible();
     await expect(page.getByLabel("Latitude")).toHaveValue(/^-23\.55/);
     await context.close();
+  });
+  test("pistola: vincula o código no cadastro, lança no PDV sem clicar e mostra a conta da comanda", async ({ page }) => {
+    test.setTimeout(180_000);
+    // A pistola é um teclado: digita depressa e aperta Enter.
+    const scan = async (code: string) => { await page.keyboard.type(code, { delay: 4 }); await page.keyboard.press("Enter"); };
+    const stamp = String(Date.now()).slice(-10);
+    const name = `Produto Pistola ${stamp}`;
+    const first = `789${stamp}`;
+    const barcode = `200${stamp}`;
+    const dialog = page.getByRole("dialog");
+    const field = page.getByLabel("Código de barras vinculado");
+    const notice = page.getByTestId("scan-notice");
+    const items = page.locator(".badge-ok", { hasText: /itens$/ });
+    await login(page, adminEmail, seedPassword);
+
+    // 1. cadastro novo: o modal recebe a leitura e o código vai junto ao criar o produto
+    await page.goto("/admin/products/new");
+    await page.getByLabel("SKU").fill(`PIST-${stamp}`);
+    await page.getByLabel("Nome", { exact: true }).fill(name);
+    await page.getByLabel("Venda (R$)").fill("4,50");
+    await page.getByLabel("Desconto máx. (%)").fill("50");
+    await page.getByLabel("Estoque inicial").fill("30");
+    await page.getByRole("button", { name: "Vincular código de barras" }).click();
+    await expect(dialog.getByLabel("Código de barras")).toBeFocused();
+    await scan(first);
+    await expect(dialog).toHaveCount(0);
+    await expect(field).toHaveValue(first);
+    await expect(page).toHaveURL(/\/admin\/products\/new$/); // o Enter do modal não salvou o produto
+    await page.getByRole("button", { name: "Criar produto" }).click();
+    await expect(page).toHaveURL(/\/admin\/products\/[0-9a-f-]{36}$/);
+    await expect(field).toHaveValue(first);
+
+    // 2. produto existente: trocar o código grava na hora
+    await page.getByRole("button", { name: "Trocar código" }).click();
+    await scan(barcode);
+    await expect(page.getByText(`Código ${barcode} vinculado a ${name}.`)).toBeVisible();
+    await page.reload();
+    await expect(field).toHaveValue(barcode);
+
+    // um segundo produto, com uma unidade só, para o limite de estoque no caixa
+    const single = `201${stamp}`;
+    await page.goto("/admin/products/new");
+    await page.getByLabel("SKU").fill(`UNICO-${stamp}`);
+    await page.getByLabel("Nome", { exact: true }).fill(`Item Unico ${stamp}`);
+    await page.getByLabel("Venda (R$)").fill("2,00");
+    await page.getByLabel("Estoque inicial").fill("1");
+    await page.getByRole("button", { name: "Vincular código de barras" }).click();
+    await scan(single);
+    await expect(field).toHaveValue(single);
+    await page.getByRole("button", { name: "Criar produto" }).click();
+    await expect(page).toHaveURL(/\/admin\/products\/[0-9a-f-]{36}$/);
+
+    // 3. o mesmo código em outro produto é recusado, dizendo onde está
+    await page.goto("/admin/products/new");
+    await page.getByRole("button", { name: "Vincular código de barras" }).click();
+    await scan(barcode);
+    await expect(dialog.getByRole("alert")).toContainText(`já está no produto “${name}”`);
+    await dialog.getByRole("button", { name: "Cancelar" }).click();
+    await expect(field).toHaveValue("");
+
+    // 4. PDV: a leitura lança sem clicar em nada, mesmo com o foco fora da busca
+    await page.goto("/pdv");
+    const search = page.getByPlaceholder("Nome, SKU ou código de barras");
+    await expect(search).toBeEnabled();
+    await scan(barcode);
+    await expect(notice).toContainText(`${name} lançado na venda (1 no total)`);
+    await page.getByRole("heading", { name: "Frente de caixa" }).click();
+    await expect(search).not.toBeFocused();
+    await scan(barcode);
+    await scan(barcode); // em seguida, sem esperar a primeira voltar
+    await expect(items).toHaveText("3 itens");
+    // foco no "+": o Enter da pistola não pode apertar o botão
+    const line = page.locator("article", { hasText: name });
+    await line.locator("button").nth(1).click();
+    await expect(items).toHaveText("4 itens");
+    await scan(barcode);
+    await expect(items).toHaveText("5 itens");
+    // foco no desconto: a leitura não vira desconto
+    const discount = line.getByLabel("Desconto %");
+    await discount.fill("10");
+    await discount.focus();
+    await scan(barcode);
+    await expect(items).toHaveText("6 itens");
+    await expect(discount).toHaveValue("10");
+    await scan("7899999999999");
+    await expect(notice).toContainText("Código 7899999999999 não está vinculado a nenhum produto.");
+    await expect(search).toHaveValue("");
+    await expect(items).toHaveText("6 itens");
+    // pagamento aberto: nada entra na venda
+    await page.getByRole("button", { name: /Finalizar venda/ }).click();
+    const total = await page.getByLabel("PIX").inputValue();
+    await page.getByLabel("PIX").focus();
+    await scan(barcode);
+    await expect(page.getByText("Leitura ignorada")).toBeVisible();
+    await expect(page.getByLabel("PIX")).toHaveValue(total);
+    await page.locator("[data-overlay] header button").click();
+    await expect(items).toHaveText("6 itens");
+    // busca por nome continua valendo: o Enter escolhe o primeiro da lista
+    await search.fill(name);
+    await expect(page.getByRole("button", { name: new RegExp(name) })).toBeVisible();
+    await search.press("Enter");
+    await expect(items).toHaveText("7 itens");
+    // sobrou texto digitado na busca: a leitura que vem em seguida vale sozinha
+    await search.pressSequentially("xy", { delay: 150 });
+    await page.waitForTimeout(150);
+    await scan(barcode);
+    await expect(items).toHaveText("8 itens");
+    await expect(search).toHaveValue("");
+    await line.locator("button").first().click();
+    await expect(items).toHaveText("7 itens");
+
+    // 5. comanda aberta pelo balcão, com dois itens
+    const number = 1000 + Math.floor(Math.random() * 8000);
+    await page.goto("/admin/comandas/cadastro");
+    await page.getByLabel("Da comanda número").fill(String(number));
+    await page.getByRole("button", { name: "Cadastrar", exact: true }).click();
+    await expect(page.getByText("1 comanda(s) cadastrada(s).")).toBeVisible();
+    await page.goto("/admin/comandas/qrcodes");
+    await expect(page.locator(".qr-card").filter({ hasText: `${number}` }).locator(".qr-barcode svg")).toBeVisible();
+    await page.goto("/admin/comandas");
+    const card = page.locator(".comanda-card.is-free").filter({ has: page.locator(".comanda-number", { hasText: new RegExp(`^${number}$`) }) });
+    await card.getByRole("button", { name: "Abrir" }).click();
+    await page.getByRole("tab", { name: "Cadastro provisório" }).click();
+    await page.getByLabel("Nome do cliente").fill("Cliente Pistola");
+    await page.getByRole("button", { name: "Abrir comanda" }).click();
+    await expect(page).toHaveURL(/\/admin\/comandas\/[0-9a-f-]{36}$/);
+    const comandaId = page.url().split("/").pop()!;
+    await page.getByRole("button", { name: "Lançar item" }).click();
+    await dialog.getByLabel("Produto").fill(name);
+    await dialog.getByRole("button", { name: new RegExp(name) }).click();
+    await dialog.getByLabel("Quantidade").fill("2");
+    await dialog.getByRole("button", { name: "Lançar na comanda" }).click();
+    await expect(page.getByRole("region", { name: "Pedidos" })).toContainText(`2× ${name}`);
+
+    // 6. no caixa: o cartão da comanda mostra a conta sem mexer na venda em andamento
+    await page.goto("/pdv");
+    await expect(search).toBeEnabled();
+    await expect(items).toHaveText("7 itens");
+    await scan(`CMD${number}`);
+    await expect(dialog.getByRole("heading", { name: `Comanda ${number}` })).toBeVisible();
+    await expect(dialog).toContainText("Cliente Pistola");
+    await expect(dialog).toContainText(name);
+    await expect(dialog).toContainText("2×");
+    await expect(dialog).toContainText(/9,00/);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    if (process.env.COMANDA_LINK_SECRET) {
+      // o QR lido com o teclado em ABNT2: ":" vira "Ç" e "/" vira ";"
+      const link = `https://pdv.exemplo.com.br/pedidos/${signComandaToken(comandaId, 1)}`;
+      await scan(link.replace(/:/g, "Ç").replace(/\//g, ";"));
+      await expect(dialog.getByRole("heading", { name: `Comanda ${number}` })).toBeVisible();
+      // com a janela aberta, ler um produto fecha a janela e lança na venda
+      await scan(barcode);
+      await expect(dialog).toHaveCount(0);
+      await expect(items).toHaveText("8 itens");
+    }
+
+    // 7. cobrar a comanda pela janela; depois de paga, a leitura avisa que está livre
+    await scan(`CMD${number}`);
+    await dialog.getByRole("button", { name: "Cobrar no caixa" }).click();
+    await expect(page.getByText(`Cobrando a comanda ${number}`)).toBeVisible();
+    await expect(items).toHaveText("2 itens");
+    await scan(barcode);
+    await expect(notice).toContainText(`só a conta da comanda ${number}`);
+    await expect(items).toHaveText("2 itens");
+    await page.getByRole("button", { name: /Finalizar venda/ }).click();
+    const sale = page.waitForResponse((response) => response.url().endsWith("/api/sales"));
+    await page.getByRole("button", { name: "Confirmar venda" }).click();
+    expect((await sale).status()).toBe(201);
+    await expect(page.getByText("Venda concluída")).toBeVisible();
+    await page.goto("/pdv");
+    await expect(search).toBeEnabled();
+    await scan(`CMD${number}`);
+    await expect(notice).toContainText(`A comanda ${number} está livre`);
+    await scan("CMD9999");
+    await expect(notice).toContainText("Não existe a comanda 9999 nesta loja.");
+
+    // 8. na tela de "Venda concluída", a próxima leitura já começa a venda seguinte
+    await page.getByRole("button", { name: /Finalizar venda/ }).click();
+    await page.getByRole("button", { name: "Confirmar venda" }).click();
+    await expect(page.getByText("Venda concluída")).toBeVisible();
+    await scan(barcode);
+    await expect(page.getByText("Venda concluída")).toHaveCount(0);
+    await expect(items).toHaveText("1 itens");
+    // estoque acabou: avisa em vez de ignorar
+    await scan(single);
+    await expect(items).toHaveText("2 itens");
+    await scan(single);
+    await expect(notice).toContainText("só há 1 em estoque");
+    await expect(items).toHaveText("2 itens");
   });
   test("o administrador do sistema criado pelo script, sem lojista, entra direto no painel do sistema", async ({ page }) => {
     test.skip(!process.env.DATABASE_URL, "precisa acessar o banco para criar o usuário pelo script");

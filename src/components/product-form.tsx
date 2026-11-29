@@ -1,6 +1,7 @@
 /* Product images are authenticated route assets; bypassing next/image avoids unauthenticated optimizer fetches. */
 /* eslint-disable @next/next/no-img-element */
 import { ActionForm } from "./action-form";
+import { BarcodeField } from "./barcode-field";
 import { productAction } from "@/modules/admin/actions";
 
 type Option = { id: string; name: string; code?: string };
@@ -24,7 +25,7 @@ export function ProductForm({ categories, units, product }: { categories: Option
       <Section title="Identificação" description="Como o produto aparece no PDV, nas etiquetas e nos relatórios.">
         <div className="grid md:grid-cols-2 gap-4">
           <label className="label">SKU<input className="field" name="sku" defaultValue={product?.sku} required/></label>
-          <label className="label">Código de barras<input className="field" name="barcode" defaultValue={product?.barcode ?? ""} inputMode="numeric"/><span className="field-hint">Opcional. Você pode gerar um código interno na tela de Etiquetas.</span></label>
+          <BarcodeField productId={product?.id} initial={product?.barcode ?? null}/>
         </div>
         <label className="label">Nome<input className="field" name="name" defaultValue={product?.name} required/></label>
         <label className="label">Descrição<textarea className="field" name="description" defaultValue={product?.description ?? ""}/></label>

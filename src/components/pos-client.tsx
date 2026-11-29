@@ -6,10 +6,13 @@ import Link from "next/link";
 import { Minus, Plus, Search, ShoppingCart, Trash2, X } from "lucide-react";
 import { CompletePlayerForm } from "@/components/comandas/complete-player-form";
 import { InstallAppButton } from "@/components/pwa";
+import { ComandaViewDialog, ScanNotice, type ReadNotice } from "@/components/pos-scan";
 import { ReceiptPrinter, type PrinterOption } from "@/components/receipt-printer";
+import { useBarcodeScanner, type ReadSource } from "@/components/use-barcode-scanner";
 import { calculateDiscount, formatMoney } from "@/lib/money";
+import { looksLikeBarcode, type ScanComanda, type ScanProduct, type ScanResult } from "@/lib/scan";
 
-type Product={id:string;sku:string;barcode:string|null;name:string;imageKey:string|null;salePriceCents:number;maxDiscountBps:number;stockQuantity:number;unitCode:string};
+type Product=ScanProduct;
 type CartItem=Product&{quantity:number;discountBasisPoints:number};
 type Method={code:string;name:string};
 type Player={id:string;name:string;email:string|null;phone:string|null;creditBalanceCents:number};
@@ -17,12 +20,22 @@ type Player={id:string;name:string;email:string|null;phone:string|null;creditBal
 type ComandaCart={sessionId:string;number:number;totalCents:number;player:Player&{provisional:boolean};items:CartItem[]};
 const moneyInput=(value:string)=>Math.round((Number(value.replace(",","."))||0)*100);
 const localDate=()=>new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+async function getJson<T>(url:string):Promise<T>{
+  const response=await fetch(url,{cache:"no-store"}).catch(()=>null);
+  if(!response)throw new Error("Sem conexão com o servidor. Leia o código de novo.");
+  const body=await response.json().catch(()=>null);
+  if(!response.ok||body===null)throw new Error(body?.error??"Não foi possível consultar o código. Leia de novo.");
+  return body as T;
+}
 
 export function PosClient({methods,userName,isAdmin,comanda:initialComanda,comandaUnavailable,printers=[],storeId=null}:{methods:Method[];userName:string;isAdmin:boolean;comanda?:ComandaCart;comandaUnavailable?:boolean;printers?:PrinterOption[];storeId?:string|null}){
   // A comanda é a do momento em que a tela abriu. Depois da venda ela fica encerrada no servidor e uma atualização da página não traz mais o carrinho; o estado guardado mantém a tela de sucesso.
   const [comanda]=useState(initialComanda);
   const [query,setQuery]=useState("");
   const [results,setResults]=useState<Product[]>([]);
+  const [resultsFor,setResultsFor]=useState("");
+  const [notice,setNotice]=useState<ReadNotice|null>(null);
+  const [viewing,setViewing]=useState<ScanComanda|null>(null);
   const [cart,setCart]=useState<CartItem[]>(comanda?.items??[]);
   const [loading,setLoading]=useState(false);
   const [checkout,setCheckoutState]=useState(false);
@@ -37,13 +50,21 @@ export function PosClient({methods,userName,isAdmin,comanda:initialComanda,coman
   const [ready,setReady]=useState(false);
   const inputRef=useRef<HTMLInputElement>(null);
   const hydrated=useRef(false);
+  const cartRef=useRef(cart);
+  const checkoutRef=useRef(checkout);
+  const reads=useRef<Promise<void>>(Promise.resolve());
 
   useEffect(()=>{queueMicrotask(()=>{if(comanda){setReady(true);return}try{const value=localStorage.getItem("coliseu-cart");if(value)setCart(JSON.parse(value))}catch{}finally{hydrated.current=true;setReady(true)}})},[comanda]);
   useEffect(()=>{if(hydrated.current)localStorage.setItem("coliseu-cart",JSON.stringify(cart))},[cart]);
-  useEffect(()=>{const timer=setTimeout(async()=>{if(!query.trim()){setResults([]);return}const response=await fetch(`/api/pos/products?q=${encodeURIComponent(query)}`);if(response.ok)setResults(await response.json())},250);return()=>clearTimeout(timer)},[query]);
+  useEffect(()=>{let active=true;const timer=setTimeout(async()=>{const term=query.trim();if(!term){setResults([]);return}const response=await fetch(`/api/pos/products?q=${encodeURIComponent(term)}`);if(!response.ok)return;const found=await response.json();if(active){setResults(found);setResultsFor(term)}},250);return()=>{active=false;clearTimeout(timer)}},[query]);
+  useEffect(()=>{cartRef.current=cart},[cart]);
+  useEffect(()=>{checkoutRef.current=checkout},[checkout]);
+  useEffect(()=>{if(notice?.tone!=="ok")return;const timer=setTimeout(()=>setNotice(null),6000);return()=>clearTimeout(timer)},[notice]);
   useEffect(()=>{let active=true;const timer=setTimeout(async()=>{if(playerQuery.trim().length<2){setPlayerResults([]);return}const response=await fetch(`/api/pos/players?q=${encodeURIComponent(playerQuery)}`);if(response.ok&&active)setPlayerResults(await response.json())},250);return()=>{active=false;clearTimeout(timer)}},[playerQuery]);
 
-  const add=useCallback((product:Product)=>{setCart(old=>{const found=old.find(i=>i.id===product.id);if(found){if(found.quantity>=product.stockQuantity)return old;return old.map(i=>i.id===product.id?{...i,quantity:i.quantity+1}:i)}return[...old,{...product,quantity:1,discountBasisPoints:0}]});setQuery("");setResults([]);inputRef.current?.focus()},[]);
+  const put=useCallback((product:Product)=>setCart(old=>{const found=old.find(i=>i.id===product.id);if(found){if(found.quantity>=product.stockQuantity)return old;return old.map(i=>i.id===product.id?{...i,quantity:i.quantity+1}:i)}return[...old,{...product,quantity:1,discountBasisPoints:0}]}),[]);
+  // Escolha na lista: limpa a busca. A leitura da pistola usa só `put`, para não apagar o próximo código que já está chegando.
+  function pick(product:Product){put(product);setNotice(null);setQuery("");setResults([]);inputRef.current?.focus()}
   const subtotal=useMemo(()=>cart.reduce((sum,item)=>sum+item.salePriceCents*item.quantity,0),[cart]);
   const discount=useMemo(()=>cart.reduce((sum,item)=>sum+calculateDiscount(item.salePriceCents*item.quantity,item.discountBasisPoints),0),[cart]);
   const total=subtotal-discount;
@@ -56,8 +77,62 @@ export function PosClient({methods,userName,isAdmin,comanda:initialComanda,coman
   function quantity(id:string,delta:number){setCart(old=>old.map(item=>item.id===id?{...item,quantity:Math.max(1,Math.min(item.stockQuantity,item.quantity+delta))}:item))}
   function changeDiscount(id:string,value:number){setCart(old=>old.map(item=>item.id===id?{...item,discountBasisPoints:Math.min(item.maxDiscountBps,Math.max(0,Math.round(value*100)))}:item))}
 
+  const say=(tone:ReadNotice["tone"],text:string)=>setNotice({tone,text});
+
+  function addRead(product:Product){
+    if(checkoutRef.current){setError("Leitura ignorada: feche o pagamento para lançar itens.");return}
+    setViewing(null);
+    const inCart=cartRef.current.find(item=>item.id===product.id)?.quantity??0;
+    if(inCart>=product.stockQuantity){say("error",`${product.name}: só há ${product.stockQuantity} em estoque e a venda já tem ${inCart}.`);return}
+    put(product);
+    // A próxima leitura pode ser processada antes de o React redesenhar: a contagem já fica atualizada.
+    cartRef.current=inCart?cartRef.current.map(item=>item.id===product.id?{...item,quantity:inCart+1}:item):[...cartRef.current,{...product,quantity:1,discountBasisPoints:0}];
+    say("ok",`${product.name} lançado na venda (${inCart+1} no total).`);
+  }
+
+  async function handleRead(code:string,shown:Product[],source:ReadSource){
+    try{
+      const result=await getJson<ScanResult>(`/api/pos/scan?code=${encodeURIComponent(code)}`);
+      if(result.type==="comanda"){
+        if(result.comanda.session){setViewing(result.comanda);setNotice(null)}
+        else{setViewing(null);say("warn",result.comanda.active?`A comanda ${result.comanda.number} está livre: não há conta aberta.`:`A comanda ${result.comanda.number} está desativada.`)}
+        return;
+      }
+      if(result.type==="problem"){setViewing(null);say("error",result.message);return}
+      if(comanda){setViewing(null);say("warn",`Esta tela cobra só a conta da comanda ${comanda.number}. Para vender outro item, volte ao caixa.`);return}
+      if(result.type==="product"){addRead(result.product);return}
+      // Não é um código exato: Enter numa busca por nome escolhe o primeiro da lista, como sempre.
+      if(shown[0]){addRead(shown[0]);return}
+      if(source==="search"&&!looksLikeBarcode(code)){
+        // Enter antes de a lista aparecer: mostra os resultados para a pessoa escolher.
+        const found=await getJson<Product[]>(`/api/pos/products?q=${encodeURIComponent(code)}`);
+        if(found.length){
+          const input=inputRef.current;
+          if(input&&!input.value){setQuery(code);setResults(found);setResultsFor(code);requestAnimationFrame(()=>{if(input.value===code)input.select()})}
+          return;
+        }
+        say("error",`Nenhum produto encontrado para “${code}”.`);return;
+      }
+      say("error",result.message);
+    }catch(cause){say("error",cause instanceof Error?cause.message:"Não foi possível consultar o código. Leia de novo.")}
+  }
+
+  function readCode(raw:string,source:ReadSource){
+    const code=raw.trim();
+    // A lista só vale como escolha se já é a do texto do campo: a pistola dá Enter antes de a busca voltar.
+    const shown=source==="search"&&resultsFor===code?results:[];
+    if(source==="search"){setQuery("");setResults([])}
+    if(!code||!ready)return;
+    if(checkout){setError("Leitura ignorada: feche o pagamento para ler outro código.");return}
+    // Leitura na tela de "Venda concluída": já é a próxima venda.
+    if(success&&!comanda)setSuccess(null);
+    setNotice(null);
+    reads.current=reads.current.then(()=>handleRead(code,shown,source));
+  }
+  useBarcodeScanner(inputRef,readCode);
+
   async function finish(){
-    setError("");
+    setError("");setNotice(null);
     if(needsPlayer&&!selectedPlayer){setError("Selecione o jogador para crédito ou pagamento futuro.");return}
     if(usesFuture&&!futureDueDate){setError("Informe o vencimento do pagamento futuro.");return}
     const payments=methods.map(method=>{const special=["PLAYER_CREDIT","FUTURE"].includes(method.code);return {methodCode:method.code,amountAppliedCents:moneyInput(paymentValues[method.code]??""),amountReceivedCents:method.code==="CASH"&&paymentValues[method.code]?moneyInput(cashReceived):undefined,playerId:special?selectedPlayer?.id:undefined,dueDate:method.code==="FUTURE"?futureDueDate:undefined}}).filter(payment=>payment.amountAppliedCents>0);
@@ -67,13 +142,15 @@ export function PosClient({methods,userName,isAdmin,comanda:initialComanda,coman
   }
 
   return <div className="min-h-screen bg-slate-100"><header className="pos-header px-5 py-3 flex justify-between items-center"><div><b className="text-emerald-400 tracking-[.18em] text-xs">COLISEON</b><h1 className="font-black text-xl">Frente de caixa</h1></div><div className="flex items-center gap-2"><span className="hidden sm:inline text-sm text-slate-300">{userName}</span><InstallAppButton className="btn bg-white/10 text-white text-sm"/><Link href="/minhas-vendas" className="btn bg-white/10 text-white text-sm">Minhas vendas</Link>{isAdmin&&<Link href="/admin" className="btn bg-white/10 text-white text-sm">Painel</Link>}</div></header>{comandaUnavailable&&!comanda&&<div className="px-5 py-3 bg-amber-50 border-b flex flex-wrap items-center gap-3"><b>Esta comanda já foi encerrada ou não existe.</b><Link href="/admin/comandas" className="ml-auto btn btn-ghost text-sm">Voltar às comandas</Link></div>}{comanda&&<div className="px-5 py-3 bg-emerald-50 border-b flex flex-wrap items-center gap-3"><b>Cobrando a comanda {comanda.number}</b><span className="text-slate-600">{comanda.player.name}</span><Link href="/admin/comandas" className="ml-auto btn btn-ghost text-sm">Voltar às comandas</Link></div>}
-    <main className="p-4 grid lg:grid-cols-[1.45fr_.75fr] gap-4 max-w-[1600px] mx-auto"><section className="grid gap-4 content-start">{!comanda&&<div className="card p-4 relative"><label className="label"><span className="flex gap-2 items-center"><Search size={17}/> Buscar produto <small className="ml-auto text-gray-400">F2</small></span><input ref={inputRef} className="field text-lg" value={query} onChange={event=>setQuery(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"&&results[0])add(results[0])}} placeholder="Nome, SKU ou código de barras" autoFocus disabled={!ready}/></label>{results.length>0&&<div className="absolute z-10 bg-white border rounded-xl shadow-xl left-4 right-4 mt-2 max-h-96 overflow-auto">{results.map(product=><button key={product.id} onClick={()=>add(product)} className="w-full p-3 flex text-left items-center gap-3 border-b hover:bg-slate-50"><div className="w-12 h-12 rounded-lg bg-slate-100 overflow-hidden">{product.imageKey&&<img src={`/api/uploads/${product.imageKey}`} alt="" className="w-full h-full object-cover"/>}</div><span className="flex-1"><b className="block">{product.name}</b><small className="text-gray-500">{product.sku} · Estoque {product.stockQuantity}</small></span><b>{formatMoney(product.salePriceCents)}</b></button>)}</div>}</div>}
-      <div className="card"><div className="p-4 flex items-center gap-2"><ShoppingCart size={19}/><h2 className="font-black">Itens da venda</h2><span className="badge badge-ok ml-auto">{cart.reduce((sum,item)=>sum+item.quantity,0)} itens</span></div>{cart.length===0?<div className="text-center p-14 text-gray-400"><ShoppingCart className="mx-auto mb-3" size={42}/><p>Busque um produto para começar.</p></div>:<div className="grid">{cart.map(item=>{const line=item.salePriceCents*item.quantity-calculateDiscount(item.salePriceCents*item.quantity,item.discountBasisPoints);return <article key={item.id} className="p-4 border-t grid sm:grid-cols-[1fr_auto_auto_auto] gap-3 items-center"><div><b>{item.name}</b><p className="text-sm text-gray-500">{item.sku} · {formatMoney(item.salePriceCents)} / {item.unitCode}</p></div><div className="flex items-center">{!comanda&&<button className="btn btn-ghost p-2" onClick={()=>quantity(item.id,-1)}><Minus size={15}/></button>}<b className="w-10 text-center">{item.quantity}</b>{!comanda&&<button className="btn btn-ghost p-2" onClick={()=>quantity(item.id,1)}><Plus size={15}/></button>}</div><label className="label text-xs">Desconto %<input className="field w-24" type="number" min="0" max={item.maxDiscountBps/100} step="0.01" value={item.discountBasisPoints/100} onChange={event=>changeDiscount(item.id,Number(event.target.value))}/></label><div className="flex items-center gap-3 justify-end"><b className="min-w-24 text-right">{formatMoney(line)}</b>{!comanda&&<button className="text-red-600" onClick={()=>setCart(old=>old.filter(value=>value.id!==item.id))}><Trash2 size={18}/></button>}</div></article>})}</div>}</div></section>
+    <main className="p-4 grid lg:grid-cols-[1.45fr_.75fr] gap-4 max-w-[1600px] mx-auto"><section className="grid gap-4 content-start">{!comanda&&<div className="card p-4 relative"><label className="label"><span className="flex gap-2 items-center"><Search size={17}/> Buscar produto <small className="ml-auto text-gray-400">F2</small></span><input ref={inputRef} className="field text-lg" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Nome, SKU ou código de barras" autoComplete="off" autoFocus disabled={!ready}/><span className="field-hint">Com a pistola, o produto entra direto na venda e o cartão da comanda mostra a conta.</span></label>{results.length>0&&<div className="absolute z-10 bg-white border rounded-xl shadow-xl left-4 right-4 mt-2 max-h-96 overflow-auto">{results.map(product=><button key={product.id} onClick={()=>pick(product)} className="w-full p-3 flex text-left items-center gap-3 border-b hover:bg-slate-50"><div className="w-12 h-12 rounded-lg bg-slate-100 overflow-hidden">{product.imageKey&&<img src={`/api/uploads/${product.imageKey}`} alt="" className="w-full h-full object-cover"/>}</div><span className="flex-1"><b className="block">{product.name}</b><small className="text-gray-500">{product.sku} · Estoque {product.stockQuantity}</small></span><b>{formatMoney(product.salePriceCents)}</b></button>)}</div>}</div>}
+      <ScanNotice notice={notice} onDismiss={()=>setNotice(null)}/>
+      <div className="card"><div className="p-4 flex items-center gap-2"><ShoppingCart size={19}/><h2 className="font-black">Itens da venda</h2><span className="badge badge-ok ml-auto">{cart.reduce((sum,item)=>sum+item.quantity,0)} itens</span></div>{cart.length===0?<div className="text-center p-14 text-gray-400"><ShoppingCart className="mx-auto mb-3" size={42}/><p>Leia o código de um produto ou busque para começar.</p></div>:<div className="grid">{cart.map(item=>{const line=item.salePriceCents*item.quantity-calculateDiscount(item.salePriceCents*item.quantity,item.discountBasisPoints);return <article key={item.id} className="p-4 border-t grid sm:grid-cols-[1fr_auto_auto_auto] gap-3 items-center"><div><b>{item.name}</b><p className="text-sm text-gray-500">{item.sku} · {formatMoney(item.salePriceCents)} / {item.unitCode}</p></div><div className="flex items-center">{!comanda&&<button className="btn btn-ghost p-2" onClick={()=>quantity(item.id,-1)}><Minus size={15}/></button>}<b className="w-10 text-center">{item.quantity}</b>{!comanda&&<button className="btn btn-ghost p-2" onClick={()=>quantity(item.id,1)}><Plus size={15}/></button>}</div><label className="label text-xs">Desconto %<input className="field w-24" type="number" min="0" max={item.maxDiscountBps/100} step="0.01" value={item.discountBasisPoints/100} onChange={event=>changeDiscount(item.id,Number(event.target.value))}/></label><div className="flex items-center gap-3 justify-end"><b className="min-w-24 text-right">{formatMoney(line)}</b>{!comanda&&<button className="text-red-600" onClick={()=>setCart(old=>old.filter(value=>value.id!==item.id))}><Trash2 size={18}/></button>}</div></article>})}</div>}</div></section>
       <aside className="card p-5 h-fit lg:sticky lg:top-4"><p className="text-sm text-gray-500 font-bold">RESUMO</p><div className="grid gap-3 py-5 border-b"><div className="flex justify-between"><span>Subtotal</span><b>{formatMoney(subtotal)}</b></div><div className="flex justify-between text-emerald-700"><span>Descontos</span><b>- {formatMoney(discount)}</b></div></div><div className="flex justify-between items-end py-6"><span className="font-bold">TOTAL</span><strong className="text-4xl">{formatMoney(total)}</strong></div><button className="btn btn-success w-full text-lg py-4" disabled={!cart.length} onClick={()=>setCheckout(true)}>Finalizar venda <small>F4</small></button>{!comanda&&<button className="btn btn-ghost w-full mt-2" disabled={!cart.length} onClick={()=>confirm("Limpar o carrinho?")&&setCart([])}>Limpar</button>}</aside></main>
-    {checkout&&<div className="fixed inset-0 bg-black/50 z-20 grid place-items-center p-4"><section className="card w-full max-w-2xl max-h-[90vh] overflow-auto p-6 grid gap-5"><header className="flex justify-between"><div><p className="text-sm text-gray-500 font-bold">CONFIRMAÇÃO</p><h2 className="text-2xl font-black">Pagamento</h2></div><button onClick={()=>setCheckout(false)}><X/></button></header><div className="bg-slate-100 rounded-xl p-4 flex justify-between"><span>Total da venda</span><b className="text-2xl">{formatMoney(total)}</b></div>
+    {checkout&&<div data-overlay className="fixed inset-0 bg-black/50 z-20 grid place-items-center p-4"><section className="card w-full max-w-2xl max-h-[90vh] overflow-auto p-6 grid gap-5"><header className="flex justify-between"><div><p className="text-sm text-gray-500 font-bold">CONFIRMAÇÃO</p><h2 className="text-2xl font-black">Pagamento</h2></div><button onClick={()=>setCheckout(false)}><X/></button></header><div className="bg-slate-100 rounded-xl p-4 flex justify-between"><span>Total da venda</span><b className="text-2xl">{formatMoney(total)}</b></div>
       <div className="grid sm:grid-cols-2 gap-3">{methods.map(method=><label className="label" key={method.code}>{method.name}<input className="field" inputMode="decimal" placeholder="0,00" value={paymentValues[method.code]??""} onChange={event=>setPaymentValues(value=>({...value,[method.code]:event.target.value}))}/>{method.code==="CASH"&&paymentValues.CASH&&<><span>Valor recebido</span><input className="field" inputMode="decimal" value={cashReceived} onChange={event=>setCashReceived(event.target.value)} placeholder="0,00"/></>}{method.code==="FUTURE"&&usesFuture&&<><span>Vencimento</span><input className="field" type="date" value={futureDueDate} onChange={event=>setFutureDueDate(event.target.value)}/></>}</label>)}</div>
       {needsPlayer&&<div className="border rounded-xl p-4 grid gap-3 relative"><label className="label">Buscar jogador<input className="field" value={playerQuery} onChange={event=>{setPlayerQuery(event.target.value);setSelectedPlayer(null)}} placeholder="Nome, e-mail ou telefone"/></label>{playerResults.length>0&&!selectedPlayer&&<div className="absolute z-10 top-20 left-4 right-4 bg-white border shadow-xl rounded-xl overflow-hidden">{playerResults.map(player=><button key={player.id} className="w-full text-left p-3 border-b hover:bg-slate-50 flex justify-between" onClick={()=>{setSelectedPlayer(player);setPlayerQuery(player.name);setPlayerResults([])}}><span><b className="block">{player.name}</b><small>{player.email||player.phone||"Sem contato"}</small></span><b className={player.creditBalanceCents<0?"text-red-600":"text-emerald-700"}>{formatMoney(player.creditBalanceCents)}</b></button>)}</div>}{selectedPlayer&&<div className="bg-emerald-50 rounded-lg p-3 flex justify-between"><span><b className="block">{selectedPlayer.name}</b><small>Saldo disponível (pode ficar negativo)</small></span><strong className={selectedPlayer.creditBalanceCents<0?"text-red-600":"text-emerald-700"}>{formatMoney(selectedPlayer.creditBalanceCents)}</strong></div>}</div>}
       <p className="text-sm text-gray-500">Distribua o total entre uma ou mais formas. Crédito e pagamento futuro exigem um jogador e ficam registrados no extrato.</p>{error&&<p className="notice-error">{error}</p>}<button className="btn btn-success py-3" disabled={loading} onClick={finish}>{loading?"Finalizando...":"Confirmar venda"}</button></section></div>}
-    {success&&<div className="fixed inset-0 bg-black/50 z-30 grid place-items-center p-4 overflow-y-auto"><section className="card max-w-md w-full p-8 text-center max-h-[92vh] overflow-y-auto"><div className="w-16 h-16 bg-emerald-100 text-emerald-700 rounded-full grid place-items-center text-3xl mx-auto">✓</div><h2 className="text-2xl font-black mt-4">Venda concluída</h2><p className="text-gray-500 mt-1">{success.number}</p><strong className="text-3xl block my-5">{formatMoney(success.totalCents)}</strong>{storeId&&<ReceiptPrinter key={success.id} saleId={success.id} printers={printers} storeId={storeId}/>}{success.complete&&<div className="text-left border rounded-xl p-4 mb-4 grid gap-3"><div><b>Complete o cadastro de {success.complete.name}</b><p className="text-sm text-gray-500">O cliente ficou com cadastro provisório (só o nome). Registre os dados dele agora.</p></div><CompletePlayerForm playerId={success.complete.id} sessionId={comanda?.sessionId} name={success.complete.name} phone={success.complete.phone} email={success.complete.email}/></div>}{comanda?<Link className="btn btn-primary w-full" href="/admin/comandas">Voltar às comandas</Link>:<button className="btn btn-primary w-full" onClick={()=>{setSuccess(null);inputRef.current?.focus()}}>Nova venda</button>}</section></div>}
+    {viewing?.session&&<ComandaViewDialog comanda={{...viewing,session:viewing.session}} chargingSessionId={comanda?.sessionId} onClose={()=>{setViewing(null);inputRef.current?.focus()}}/>}
+    {success&&<div data-overlay className="fixed inset-0 bg-black/50 z-30 grid place-items-center p-4 overflow-y-auto"><section className="card max-w-md w-full p-8 text-center max-h-[92vh] overflow-y-auto"><div className="w-16 h-16 bg-emerald-100 text-emerald-700 rounded-full grid place-items-center text-3xl mx-auto">✓</div><h2 className="text-2xl font-black mt-4">Venda concluída</h2><p className="text-gray-500 mt-1">{success.number}</p><strong className="text-3xl block my-5">{formatMoney(success.totalCents)}</strong>{storeId&&<ReceiptPrinter key={success.id} saleId={success.id} printers={printers} storeId={storeId}/>}{success.complete&&<div className="text-left border rounded-xl p-4 mb-4 grid gap-3"><div><b>Complete o cadastro de {success.complete.name}</b><p className="text-sm text-gray-500">O cliente ficou com cadastro provisório (só o nome). Registre os dados dele agora.</p></div><CompletePlayerForm playerId={success.complete.id} sessionId={comanda?.sessionId} name={success.complete.name} phone={success.complete.phone} email={success.complete.email}/></div>}{comanda?<Link className="btn btn-primary w-full" href="/admin/comandas">Voltar às comandas</Link>:<button className="btn btn-primary w-full" onClick={()=>{setSuccess(null);inputRef.current?.focus()}}>Nova venda</button>}</section></div>}
   </div>;
 }

@@ -1,0 +1,74 @@
+import { randomUUID } from "node:crypto";
+import { beforeAll, describe, expect, it } from "vitest";
+import { barcodeProblem, comandaCode, createScanBuffer, looksLikeBarcode, normalizeBarcode, parseScan } from "@/lib/scan";
+import { signComandaToken } from "@/modules/comandas/token";
+
+/* O que a pistola "digita" quando o computador está em ABNT2 e ela em teclado americano. */
+const abnt2 = (text: string) => text.replace(/:/g, "Ç").replace(/\//g, ";").replace(/\?/g, ":");
+const swapCase = (text: string) => text.replace(/[A-Za-zÇç]/g, (letter) => letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase());
+
+describe("leitura da pistola", () => {
+  let tokens: string[];
+  beforeAll(() => {
+    process.env.COMANDA_LINK_SECRET = "segredo-de-teste-das-comandas-0123456789abcdef";
+    // vários ids: o token usa base64url, com "-" e "_" em parte deles
+    tokens = Array.from({ length: 40 }, () => signComandaToken(randomUUID(), 1));
+  });
+
+  it("código de produto segue como veio, sem os espaços das pontas", () => {
+    expect(parseScan("7894900011517")).toEqual({ kind: "code", code: "7894900011517" });
+    expect(parseScan("  CAN-001 ")).toEqual({ kind: "code", code: "CAN-001" });
+    expect(parseScan("   ")).toBeNull();
+  });
+
+  it("reconhece o código de barras do cartão da comanda, em qualquer caixa", () => {
+    expect(comandaCode(12)).toBe("CMD0012");
+    for (const typed of ["CMD0012", "cmd12", "CMD-12", "Cmd 0012"]) expect(parseScan(typed)).toEqual({ kind: "comanda-number", number: 12 });
+    expect(parseScan("CMD0000")?.kind).toBe("code");
+    expect(parseScan("CMDX12")?.kind).toBe("code");
+  });
+
+  it("reconhece o link do QR mesmo com o teclado trocando os sinais e com Caps Lock", () => {
+    for (const token of tokens) {
+      const link = `https://pdv.exemplo.com.br/pedidos/${token}`;
+      for (const typed of [link, `http://127.0.0.1:3000/pedidos/${token}`, abnt2(link), swapCase(link), swapCase(abnt2(link))]) {
+        expect(parseScan(typed), typed).toEqual({ kind: "comanda-link", token });
+      }
+    }
+    expect(parseScan(`https://pdv.exemplo.com.br/pedidos/${tokens[0].slice(1)}`)?.kind).toBe("code");
+    expect(parseScan("pedidos de booster")?.kind).toBe("code");
+  });
+
+  it("normaliza e confere o código que vai no produto", () => {
+    expect(normalizeBarcode(" 7 894900 011517 ")).toBe("7894900011517");
+    expect(normalizeBarcode(" AB 12 ")).toBe("AB 12");
+    expect(normalizeBarcode("")).toBeNull();
+    expect(normalizeBarcode(null)).toBeNull();
+    expect(barcodeProblem("7894900011517")).toBeNull();
+    expect(barcodeProblem("CMD0001")).toMatch(/comanda/);
+    expect(barcodeProblem(`https://x/pedidos/${tokens[0]}`)).toMatch(/comanda/);
+    expect(barcodeProblem("9".repeat(65))).toMatch(/64/);
+    expect(looksLikeBarcode("7894900011517")).toBe(true);
+    expect(looksLikeBarcode("coca 2l")).toBe(false);
+  });
+
+  it("separa a rajada da pistola da digitação", () => {
+    const buffer = createScanBuffer();
+    const type = (text: string, start: number, gap: number) => {
+      let at = start;
+      for (const key of text) { buffer.push(key, at, 50); at += gap; }
+      return at;
+    };
+    let end = type("789490", 1000, 8);
+    expect(buffer.take(end, 50)).toBe("789490");
+    // digitado à mão: cada tecla demora mais que o limite, sobra só a última, e o Enter vem depois
+    end = type("coca", 5000, 180);
+    expect(buffer.take(end, 50)).toBe("");
+    // texto digitado devagar e depois a leitura: vale só a leitura
+    type("ab", 9000, 200);
+    end = type("123456", 10000, 5);
+    expect(buffer.take(end, 50)).toBe("123456");
+    // o Enter consome a sequência
+    expect(buffer.take(end, 50)).toBe("");
+  });
+});

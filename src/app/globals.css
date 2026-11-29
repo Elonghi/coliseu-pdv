@@ -623,6 +623,8 @@ body:has(dialog[open]) { overflow: hidden; }
 .qr-number { margin: 0; display: grid; line-height: 1; font-size: 2.6rem; font-weight: 900; letter-spacing: -.04em; }
 .qr-number small { color: var(--muted); font-size: .62rem; letter-spacing: .2em; }
 .qr-code svg { width: 150px; height: 150px; display: block; }
+.qr-barcode { width: 100%; margin-top: .5rem; padding-top: .5rem; border-top: 1px dashed var(--line-strong); }
+.qr-barcode svg { width: 170px; max-width: 100%; height: auto; display: block; margin: 0 auto; }
 .qr-hint { margin: 0; font-size: .72rem; color: var(--ink-soft); }
 @media print {
   .no-print, .admin-sidebar, .admin-mobile-header, .admin-footer, .guide-bubble, .guide-spot, .guide-welcome { display: none !important; }

@@ -6,6 +6,8 @@ declare module "bwip-js" {
     height?: number;
     includetext?: boolean;
     padding?: number;
+    paddingwidth?: number;
+    textxalign?: "left" | "center" | "right" | "justify";
     backgroundcolor?: string;
     barcolor?: string;
     eclevel?: string;
