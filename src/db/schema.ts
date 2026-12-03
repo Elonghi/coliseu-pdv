@@ -3,7 +3,7 @@ import { bigint, boolean, check, customType, date, doublePrecision, index, integ
 
 export const userRole = pgEnum("user_role", ["ADMIN", "OPERATOR"]);
 export const saleStatus = pgEnum("sale_status", ["CONFIRMED", "CANCELED"]);
-export const stockMovementType = pgEnum("stock_movement_type", ["INITIAL", "MANUAL_IN", "MANUAL_ADJUSTMENT", "SALE", "SALE_CANCELLATION", "RETURN", "FISCAL_ENTRY", "FISCAL_CANCELLATION", "BOX_SPLIT_OUT", "BOOSTER_SPLIT_IN", "INVENTORY_COUNT", "PURCHASE_RECEIPT"]);
+export const stockMovementType = pgEnum("stock_movement_type", ["INITIAL", "MANUAL_IN", "MANUAL_ADJUSTMENT", "SALE", "SALE_CANCELLATION", "RETURN", "FISCAL_ENTRY", "FISCAL_CANCELLATION", "BOX_SPLIT_OUT", "BOOSTER_SPLIT_IN", "INVENTORY_COUNT", "PURCHASE_RECEIPT", "PRIZE"]);
 export const financialAccountType = pgEnum("financial_account_type", ["PAYABLE", "RECEIVABLE"]);
 export const financialStatus = pgEnum("financial_status", ["OPEN", "PARTIAL", "SETTLED", "CANCELED"]);
 export const playerCreditMovementType = pgEnum("player_credit_movement_type", ["MANUAL", "SALE_CREDIT", "FUTURE_CHARGE", "FUTURE_PAYMENT", "SALE_REVERSAL"]);
@@ -358,9 +358,9 @@ export const stockMovements = pgTable("stock_movements", {
   storeId: uuid("store_id").notNull().default(sql`app_current_store()`).references(() => stores.id, { onDelete: "restrict" }),
   id: uuid("id").defaultRandom().primaryKey(), productId: uuid("product_id").notNull().references(() => products.id, { onDelete: "restrict" }),
   type: stockMovementType("type").notNull(), quantityDelta: integer("quantity_delta").notNull(), previousQuantity: integer("previous_quantity").notNull(), newQuantity: integer("new_quantity").notNull(),
-  saleId: integer("sale_id").references(() => sales.id, { onDelete: "restrict" }), fiscalInvoiceItemId: uuid("fiscal_invoice_item_id").references((): AnyPgColumn => fiscalInvoiceItems.id, { onDelete: "restrict" }), productSplitId: uuid("product_split_id").references(() => productSplits.id, { onDelete: "restrict" }), userId: uuid("user_id").references(() => users.id, { onDelete: "restrict" }), notes: text("notes"),
+  saleId: integer("sale_id").references(() => sales.id, { onDelete: "restrict" }), fiscalInvoiceItemId: uuid("fiscal_invoice_item_id").references((): AnyPgColumn => fiscalInvoiceItems.id, { onDelete: "restrict" }), productSplitId: uuid("product_split_id").references(() => productSplits.id, { onDelete: "restrict" }), prizeAwardId: uuid("prize_award_id").references((): AnyPgColumn => prizeAwards.id, { onDelete: "restrict" }), userId: uuid("user_id").references(() => users.id, { onDelete: "restrict" }), notes: text("notes"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-}, (t) => [index("stock_movements_store_idx").on(t.storeId), index("stock_movements_product_date_idx").on(t.productId, t.createdAt), index("stock_movements_sale_idx").on(t.saleId), index("stock_movements_fiscal_item_idx").on(t.fiscalInvoiceItemId), index("stock_movements_product_split_idx").on(t.productSplitId), uniqueIndex("stock_movements_fiscal_item_type_uidx").on(t.fiscalInvoiceItemId, t.type)]);
+}, (t) => [index("stock_movements_store_idx").on(t.storeId), index("stock_movements_product_date_idx").on(t.productId, t.createdAt), index("stock_movements_sale_idx").on(t.saleId), index("stock_movements_fiscal_item_idx").on(t.fiscalInvoiceItemId), index("stock_movements_product_split_idx").on(t.productSplitId), index("stock_movements_prize_award_idx").on(t.prizeAwardId), uniqueIndex("stock_movements_fiscal_item_type_uidx").on(t.fiscalInvoiceItemId, t.type)]);
 
 export const inventoryCounts = pgTable("inventory_counts", {
   storeId: uuid("store_id").notNull().default(sql`app_current_store()`).references(() => stores.id, { onDelete: "restrict" }),
@@ -773,3 +773,34 @@ export const printJobs = pgTable("print_jobs", {
   index("print_jobs_sale_idx").on(t.saleId),
   check("print_jobs_kind_valid", sql`${t.kind} IN ('SALE_RECEIPT','TEST')`),
 ]);
+
+/* ---------------------------------------------------------------------------------------------------------------------
+ * Premiações: produtos que a loja entrega como prêmio (torneios, sorteios). Baixam o estoque na hora e ficam num histórico com o
+ * custo, mas NÃO são venda: não geram pagamento, conta a receber nem qualquer lançamento financeiro. Cada premiação é de uma loja só.
+ * ------------------------------------------------------------------------------------------------------------------- */
+
+export const prizeAwards = pgTable("prize_awards", {
+  storeId: uuid("store_id").notNull().default(sql`app_current_store()`).references(() => stores.id, { onDelete: "restrict" }),
+  id: uuid("id").defaultRandom().primaryKey(),
+  /** Para quê foi: o torneio, o sorteio, a campanha. Obrigatório, como o motivo de um ajuste de estoque. */
+  reason: varchar("reason", { length: 160 }).notNull(),
+  createdById: uuid("created_by_id").notNull().references(() => users.id, { onDelete: "restrict" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [index("prize_awards_store_created_idx").on(t.storeId, t.createdAt)]);
+
+/** Item da premiação, com o nome e o custo do momento (o cadastro pode mudar depois). */
+export const prizeAwardItems = pgTable("prize_award_items", {
+  storeId: uuid("store_id").notNull().default(sql`app_current_store()`).references(() => stores.id, { onDelete: "restrict" }),
+  id: uuid("id").defaultRandom().primaryKey(),
+  awardId: uuid("award_id").notNull().references(() => prizeAwards.id, { onDelete: "restrict" }),
+  productId: uuid("product_id").notNull().references(() => products.id, { onDelete: "restrict" }),
+  productName: varchar("product_name", { length: 180 }).notNull(),
+  quantity: integer("quantity").notNull(),
+  unitCostCents: integer("unit_cost_cents").notNull(),
+}, (t) => [
+  index("prize_award_items_award_idx").on(t.awardId),
+  index("prize_award_items_product_idx").on(t.productId),
+  check("prize_award_items_quantity_valid", sql`${t.quantity} BETWEEN 1 AND 9999`),
+  check("prize_award_items_cost_valid", sql`${t.unitCostCents} >= 0`),
+]);
+

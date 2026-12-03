@@ -50,6 +50,9 @@ export const tenancy = {
   fiscal_invoices: "STORE",
   fiscal_invoice_items: "STORE",
   fiscal_invoice_events: "STORE",
+  // Premiações (baixa de estoque sem venda nem financeiro).
+  prize_awards: "STORE",
+  prize_award_items: "STORE",
   // Comandas (cliente pede pelo celular; cobrança no PDV).
   comanda_settings: "STORE",
   comandas: "STORE",

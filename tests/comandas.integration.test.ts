@@ -456,6 +456,83 @@ suite("comandas: pedidos pelo celular, conta no PDV, auditoria e isolamento entr
     expect(ofB.every((event) => event.type === "COMANDA_CREATED")).toBe(true);
   });
 
+  /* ------------------------------------------------------------------ lançamento pelo PDV (produto lido com a comanda ativa) */
+
+  it("o PDV lança o produto lido na conta: leituras seguidas somam no mesmo pedido do balcão", async () => {
+    const { sessionId } = await openFor(comanda1);
+    const add = (product: string, user = adminA) => inA(() => svc.addScannedItem(sessionId, product, user));
+    expect(await add(beer)).toMatchObject({ name: "Cerveja long neck", quantity: 1, unitPriceCents: 1000 });
+    expect((await add(beer)).quantity).toBe(2);
+    expect(await add(card)).toMatchObject({ name: "Carta avulsa", quantity: 1 }); // o balcão vende o que não está no cardápio do celular
+    expect((await add(beer)).quantity).toBe(3);
+
+    // um pedido só, com uma linha por produto
+    expect(await count("SELECT 1 FROM comanda_orders WHERE session_id=$1", [sessionId])).toBe(1);
+    const items = (await owner.query("SELECT product_name,quantity FROM comanda_order_items ORDER BY product_name")).rows;
+    expect(items).toEqual([{ product_name: "Carta avulsa", quantity: 1 }, { product_name: "Cerveja long neck", quantity: 3 }]);
+    expect((await owner.query("SELECT source,status,created_by_id,delivered_by_id FROM comanda_orders")).rows).toEqual([{ source: "COUNTER", status: "DELIVERED", created_by_id: adminA, delivered_by_id: adminA }]);
+    expect((await inA(() => svc.getSessionDetail(sessionId)))!.totalCents).toBe(3 * 1000 + 5000);
+
+    // cada leitura fica na auditoria, dizendo que veio do PDV
+    const log = await events("session_id=$1 AND type IN ('COUNTER_ORDER_CREATED','COUNTER_ITEM_ADDED')", [sessionId]);
+    expect(log.map((event) => event.type)).toEqual(["COUNTER_ORDER_CREATED", "COUNTER_ITEM_ADDED", "COUNTER_ITEM_ADDED", "COUNTER_ITEM_ADDED"]);
+    expect(log.every((event) => event.details?.via === "PDV")).toBe(true);
+    // o estoque só baixa quando a conta é cobrada
+    expect(await stockOf(beer)).toBe(10);
+  });
+
+  it("outro atendente, pedido com observação e pedido do cliente não recebem a soma", async () => {
+    const { sessionId } = await openFor(comanda1);
+    const second = (await one<{ id: string }>("INSERT INTO users(name,email,password_hash,role,account_id) VALUES ('Atendente 2','b2@comanda.test','x','OPERATOR',$1) RETURNING id", [accountA])).id;
+    await inA(() => svc.addScannedItem(sessionId, beer, adminA));
+    await inA(() => svc.addScannedItem(sessionId, beer, second));
+    expect(await count("SELECT 1 FROM comanda_orders WHERE session_id=$1", [sessionId])).toBe(2); // cada atendente tem o seu
+
+    // pedido com observação ("sem gelo") fica como está: a leitura soma no outro
+    await inA(() => svc.addCounterOrder(sessionId, [{ productId: beer, quantity: 1 }], adminA, "sem gelo"));
+    await inA(() => svc.addScannedItem(sessionId, beer, adminA));
+    const noted = (await owner.query("SELECT i.quantity FROM comanda_order_items i JOIN comanda_orders o ON o.id=i.order_id WHERE o.note='sem gelo'")).rows;
+    expect(noted).toEqual([{ quantity: 1 }]);
+    expect((await owner.query("SELECT sum(quantity)::int q FROM comanda_order_items")).rows[0].q).toBe(4);
+
+    // pedido do cliente (celular) não é do balcão: a leitura não mexe nele
+    const customerOrder = (await one<{ id: string }>("INSERT INTO comanda_orders(store_id,session_id,source,status) VALUES ($1,$2,'CUSTOMER','NEW') RETURNING id", [storeA1, sessionId])).id;
+    await owner.query("INSERT INTO comanda_order_items(store_id,order_id,product_id,product_name,unit_price_cents,quantity) VALUES ($1,$2,$3,'Carta avulsa',5000,1)", [storeA1, customerOrder, card]);
+    await inA(() => svc.addScannedItem(sessionId, card, adminA));
+    expect((await owner.query("SELECT quantity FROM comanda_order_items WHERE order_id=$1", [customerOrder])).rows).toEqual([{ quantity: 1 }]);
+  });
+
+  it("o PDV respeita o estoque reservado pelas comandas abertas e a situação da comanda", async () => {
+    const { sessionId } = await openFor(comanda1);
+    await owner.query("UPDATE product_stock SET quantity=2 WHERE product_id=$1", [beer]);
+    await inA(() => svc.addScannedItem(sessionId, beer, adminA));
+    await inA(() => svc.addScannedItem(sessionId, beer, adminA));
+    // a terceira não tem de onde sair: as duas primeiras já estão na conta
+    expect(await failure(inA(() => svc.addScannedItem(sessionId, beer, adminA)))).toMatchObject({ code: "INSUFFICIENT_STOCK", message: expect.stringContaining("esgotado") });
+    expect(await failure(inA(() => svc.addScannedItem(sessionId, soldOut, adminA)))).toMatchObject({ code: "INSUFFICIENT_STOCK" });
+    expect(await failure(inA(() => svc.addScannedItem(sessionId, beerB, adminA)))).toMatchObject({ code: "PRODUCT_UNAVAILABLE" }); // produto de outro lojista
+    expect((await inA(() => svc.getSessionDetail(sessionId)))!.totalCents).toBe(2000);
+
+    // comanda encerrada ou que não existe
+    const idle = await openFor(comanda2, "Cliente que saiu");
+    await inA(() => svc.cancelComandaSession(idle.sessionId, "cliente foi embora", adminA));
+    expect(await failure(inA(() => svc.addScannedItem(idle.sessionId, card, adminA)))).toMatchObject({ code: "SESSION_CLOSED" });
+    expect(await failure(inA(() => svc.addScannedItem("00000000-0000-4000-8000-000000000000", card, adminA)))).toMatchObject({ status: 404 });
+    expect((await failure(inA(() => svc.addScannedItem("nao-e-uuid", card, adminA))))?.name).toBe("ZodError");
+    // outra loja não enxerga a comanda
+    expect(await failure(inB(() => svc.addScannedItem(sessionId, beerB, adminB)))).toMatchObject({ status: 404 });
+  });
+
+  it("a linha chega a 99 e a leitura seguinte abre outra linha no mesmo pedido, sem quebrar a conta", async () => {
+    const { sessionId } = await openFor(comanda1);
+    await owner.query("UPDATE product_stock SET quantity=500 WHERE product_id=$1", [beer]);
+    await inA(() => svc.addScannedItem(sessionId, beer, adminA));
+    await owner.query("UPDATE comanda_order_items SET quantity=99 WHERE product_id=$1", [beer]);
+    expect((await inA(() => svc.addScannedItem(sessionId, beer, adminA))).quantity).toBe(100);
+    expect((await owner.query("SELECT quantity FROM comanda_order_items WHERE product_id=$1 ORDER BY quantity DESC", [beer])).rows).toEqual([{ quantity: 99 }, { quantity: 1 }]);
+    expect(await count("SELECT 1 FROM comanda_orders WHERE session_id=$1", [sessionId])).toBe(1);
+  });
+
   /* ------------------------------------------------------------------ rotas públicas */
 
   it("as rotas públicas respondem sem expor detalhes: dado inválido é 422, link inválido é 404 genérico, sem aparelho é 401, e nada fica em cache", async () => {

@@ -80,6 +80,11 @@ suite("script que reabre as notas para entrada de estoque", () => {
     await pool.query("INSERT INTO comanda_events(comanda_id,session_id,order_id,type) VALUES ($1,$2,$3,'ORDER_CREATED')", [comandaId, sessionId, orderId]);
     await pool.query("UPDATE product_stock SET quantity=quantity+1 WHERE product_id=$1", [product.id]); // repõe a unidade que a venda da comanda vai tirar
     await createSale({ items: [{ productId: product.id, quantity: 1, discountBasisPoints: 0 }], payments: [{ methodCode: "PIX", amountAppliedCents: product.sale_price_cents }], comandaSessionId: sessionId }, operatorId);
+
+    // Premiação (migration 0022): referencia produto e movimentação de estoque; o reset passa por elas sem falhar.
+    const awardId = (await pool.query<{ id: string }>("INSERT INTO prize_awards(reason,created_by_id) VALUES ('Torneio de teste',$1) RETURNING id", [adminId])).rows[0].id;
+    await pool.query("INSERT INTO prize_award_items(award_id,product_id,product_name,quantity,unit_cost_cents) VALUES ($1,$2,'Item premiado',1,100)", [awardId, product.id]);
+    await pool.query("INSERT INTO stock_movements(product_id,type,quantity_delta,previous_quantity,new_quantity,user_id,prize_award_id) VALUES ($1,'PRIZE',-1,5,4,$2,$3)", [product.id, adminId, awardId]);
   });
 
   it("recusa rodar quando existe mais de um lojista, para nunca apagar os dados de outros clientes", async () => {
@@ -118,6 +123,7 @@ suite("script que reabre as notas para entrada de estoque", () => {
     expect(await count("products")).toBe(0);
     for (const table of ["comanda_sessions", "comanda_orders", "comanda_order_items", "comanda_devices", "comanda_events"]) expect(await count(table), table).toBe(0);
     expect(await count("comandas")).toBe(1); // as comandas cadastradas ficam
+    for (const table of ["prize_awards", "prize_award_items"]) expect(await count(table), table).toBe(0);
     expect(await count("supplier_product_mappings")).toBe(0);
     expect(existsSync(path.join(storage, imageKey))).toBe(false);
     expect(output).toContain("1 foto(s) de produto removida(s)");

@@ -874,27 +874,36 @@ test.describe.serial("fluxos essenciais", () => {
     await expect(dialog).toContainText(name);
     await expect(dialog).toContainText("2×");
     await expect(dialog).toContainText(/9,00/);
+    // o cartão lido deixa o caixa "lançando na comanda": o produto lido em seguida entra na conta dela, não na venda
+    const mode = page.getByTestId("comanda-mode");
+    await expect(mode).toContainText(`Lançando na comanda ${number}`);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
+    await expect(mode).toBeVisible(); // fechar a janela da conta não encerra o modo
+    await scan(barcode);
+    await expect(notice).toContainText(`lançado na comanda ${number} (3 no total)`);
+    await expect(items).toHaveText("7 itens"); // a venda em andamento não mudou
     if (process.env.COMANDA_LINK_SECRET) {
       // o QR lido com o teclado em ABNT2: ":" vira "Ç" e "/" vira ";"
       const link = `https://pdv.exemplo.com.br/pedidos/${signComandaToken(comandaId, 1)}`;
       await scan(link.replace(/:/g, "Ç").replace(/\//g, ";"));
       await expect(dialog.getByRole("heading", { name: `Comanda ${number}` })).toBeVisible();
-      // com a janela aberta, ler um produto fecha a janela e lança na venda
-      await scan(barcode);
+      await expect(dialog).toContainText("3×"); // a conta já tem o item lançado pela leitura
+      await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
-      await expect(items).toHaveText("8 itens");
     }
+    // Esc encerra o modo (logo depois de fechar a janela da conta)
+    await page.keyboard.press("Escape");
+    await expect(mode).toHaveCount(0);
 
     // 7. cobrar a comanda pela janela; depois de paga, a leitura avisa que está livre
     await scan(`CMD${number}`);
     await dialog.getByRole("button", { name: "Cobrar no caixa" }).click();
     await expect(page.getByText(`Cobrando a comanda ${number}`)).toBeVisible();
-    await expect(items).toHaveText("2 itens");
+    await expect(items).toHaveText("3 itens");
     await scan(barcode);
     await expect(notice).toContainText(`só a conta da comanda ${number}`);
-    await expect(items).toHaveText("2 itens");
+    await expect(items).toHaveText("3 itens");
     await page.getByRole("button", { name: /Finalizar venda/ }).click();
     const sale = page.waitForResponse((response) => response.url().endsWith("/api/sales"));
     await page.getByRole("button", { name: "Confirmar venda" }).click();
@@ -920,6 +929,158 @@ test.describe.serial("fluxos essenciais", () => {
     await scan(single);
     await expect(notice).toContainText("só há 1 em estoque");
     await expect(items).toHaveText("2 itens");
+  });
+  test("caixa: bipa a comanda e em seguida os produtos, que entram na conta sem abrir a tela de lançar", async ({ page }) => {
+    test.setTimeout(180_000);
+    const scan = async (code: string) => { await page.keyboard.type(code, { delay: 4 }); await page.keyboard.press("Enter"); };
+    const stamp = String(Date.now()).slice(-9);
+    const number = 2000 + Math.floor(Math.random() * 7000);
+    const first = { sku: `LAN-A-${stamp}`, name: `Produto Lançar A ${stamp}`, price: "7,00" };
+    const second = { sku: `LAN-B-${stamp}`, name: `Produto Lançar B ${stamp}`, price: "3,00" };
+    const notice = page.getByTestId("scan-notice");
+    const items = page.locator(".badge-ok", { hasText: /itens$/ });
+    const mode = page.getByTestId("comanda-mode");
+    await login(page, adminEmail, seedPassword);
+
+    for (const product of [first, second]) {
+      await page.goto("/admin/products/new");
+      await page.getByLabel("SKU").fill(product.sku);
+      await page.getByLabel("Nome", { exact: true }).fill(product.name);
+      await page.getByLabel("Venda (R$)").fill(product.price);
+      await page.getByLabel("Estoque inicial").fill("40");
+      await page.getByRole("button", { name: "Criar produto" }).click();
+      await expect(page).toHaveURL(/\/admin\/products\/[0-9a-f-]{36}$/);
+    }
+
+    // a comanda é cadastrada e aberta para um cliente
+    await page.goto("/admin/comandas/cadastro");
+    await page.getByLabel("Da comanda número").fill(String(number));
+    await page.getByRole("button", { name: "Cadastrar", exact: true }).click();
+    await expect(page.getByText("1 comanda(s) cadastrada(s).")).toBeVisible();
+    await page.goto("/admin/comandas");
+    await page.locator(".comanda-card.is-free").filter({ has: page.locator(".comanda-number", { hasText: new RegExp(`^${number}$`) }) }).getByRole("button", { name: "Abrir" }).click();
+    await page.getByRole("tab", { name: "Cadastro provisório" }).click();
+    await page.getByLabel("Nome do cliente").fill("Cliente do Caixa");
+    await page.getByRole("button", { name: "Abrir comanda" }).click();
+    await expect(page).toHaveURL(/\/admin\/comandas\/[0-9a-f-]{36}$/);
+    const comandaId = page.url().split("/").pop()!;
+
+    // no caixa: bipa o cartão com o número em quatro dígitos (0010 = comanda 10) e em seguida os produtos
+    await page.goto("/pdv");
+    await expect(page.getByPlaceholder("Nome, SKU ou código de barras")).toBeEnabled();
+    await scan(String(number).padStart(4, "0"));
+    await expect(mode).toContainText(`Lançando na comanda ${number}`);
+    await expect(mode).toContainText("Cliente do Caixa");
+    await page.keyboard.press("Escape"); // fecha a janela da conta; o modo continua
+    await scan(first.sku);
+    await expect(notice).toContainText(`${first.name} lançado na comanda ${number} (1 no total)`);
+    await scan(first.sku);
+    await expect(notice).toContainText(`(2 no total)`);
+    await scan(second.sku);
+    await expect(notice).toContainText(`${second.name} lançado na comanda ${number} (1 no total)`);
+    await expect(mode).toContainText(/17,00/); // 2 × 7,00 + 3,00: o aviso acompanha a conta
+    await expect(items).toHaveText("0 itens"); // nada foi para o carrinho da venda
+
+    // na comanda: um pedido do balcão só, com as duas linhas
+    await page.goto(`/admin/comandas/${comandaId}`);
+    const orders = page.getByRole("region", { name: "Pedidos" });
+    await expect(orders.locator(".order-card")).toHaveCount(1);
+    await expect(orders).toContainText(`2× ${first.name}`);
+    await expect(orders).toContainText(`1× ${second.name}`);
+
+    // sem a comanda ativa, o produto lido volta a entrar na venda; ler o cartão de novo ativa, e Esc encerra
+    await page.goto("/pdv");
+    await expect(page.getByPlaceholder("Nome, SKU ou código de barras")).toBeEnabled();
+    await expect(mode).toHaveCount(0);
+    await scan(first.sku);
+    await expect(items).toHaveText("1 itens");
+    await scan(`CMD${number}`);
+    await expect(mode).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(mode).toHaveCount(0);
+    await scan(second.sku);
+    await expect(items).toHaveText("2 itens");
+    await expect(notice).toContainText("lançado na venda");
+
+    // cobrar a conta da comanda no caixa encerra a comanda
+    await page.goto(`/admin/comandas/${comandaId}`);
+    await page.getByRole("link", { name: "Cobrar no PDV" }).click();
+    await page.getByRole("button", { name: /Finalizar venda/ }).click();
+    await page.getByRole("button", { name: "Confirmar venda" }).click();
+    await expect(page.getByText("Venda concluída")).toBeVisible();
+  });
+
+  test("premiação: lê os produtos, dá baixa no estoque e não gera venda nem financeiro", async ({ page }) => {
+    test.setTimeout(180_000);
+    const scan = async (code: string) => { await page.keyboard.type(code, { delay: 4 }); await page.keyboard.press("Enter"); };
+    const stamp = String(Date.now()).slice(-10);
+    const name = `Prêmio E2E ${stamp}`;
+    const barcode = `205${stamp}`;
+    const notice = page.getByTestId("scan-notice");
+    await login(page, adminEmail, seedPassword);
+
+    await page.goto("/admin/products/new");
+    await page.getByLabel("SKU").fill(`PREMIO-${stamp}`);
+    await page.getByLabel("Nome", { exact: true }).fill(name);
+    await page.getByLabel("Custo (R$)").fill("12,50");
+    await page.getByLabel("Venda (R$)").fill("30,00");
+    await page.getByLabel("Estoque inicial").fill("5");
+    await page.getByRole("button", { name: "Vincular código de barras" }).click();
+    await scan(barcode);
+    await page.getByRole("button", { name: "Criar produto" }).click();
+    await expect(page).toHaveURL(/\/admin\/products\/[0-9a-f-]{36}$/);
+
+    await page.goto("/admin/premiacoes");
+    const reason = page.getByLabel("Para quê é a premiação?");
+    await expect(reason).toBeVisible();
+    await expect(page.getByPlaceholder("Leia o código de barras ou digite o nome")).toBeFocused();
+    // código que não é de nenhum produto
+    await scan("7899999999999");
+    await expect(notice).toContainText("não está vinculado a nenhum produto");
+    await scan(barcode);
+    await expect(notice).toContainText(`${name} na lista (1)`);
+    await scan(barcode);
+    await expect(notice).toContainText(`${name} na lista (2)`);
+    await expect(page.getByLabel(`Quantidade de ${name}`)).toHaveText("2");
+    await expect(page.getByText("2 unidade(s)", { exact: true }).first()).toBeVisible();
+    // sem motivo, não dá baixa
+    await page.getByRole("button", { name: "Dar baixa no estoque" }).click();
+    await expect(page.locator("aside").getByRole("alert")).toContainText("pelo menos 5 letras");
+    await reason.fill("Torneio E2E de sábado");
+
+    // o limite é o estoque: 5 no total; a sexta leitura é recusada
+    for (let i = 0; i < 3; i++) await scan(barcode);
+    await expect(page.getByLabel(`Quantidade de ${name}`)).toHaveText("5");
+    await scan(barcode);
+    await expect(notice).toContainText("só há 5 em estoque");
+
+    page.once("dialog", (dialog) => void dialog.accept());
+    await page.getByRole("button", { name: "Dar baixa no estoque" }).click();
+    const done = page.getByTestId("prize-done");
+    await expect(done).toContainText("Premiação registrada: Torneio E2E de sábado");
+    await expect(done).toContainText("5 unidade(s) baixada(s) do estoque, custo de R$");
+    await expect(done).toContainText(/62,50/); // 5 × 12,50
+    // histórico da loja
+    await expect(page.getByRole("region", { name: "Histórico de premiações" })).toContainText(`5× ${name}`);
+
+    // o estoque zerou e a movimentação aparece com o tipo "Premiação"
+    await page.goto(`/admin/stock?q=${encodeURIComponent(name)}`);
+    await expect(page.getByRole("row", { name: new RegExp(name) })).toContainText("Sem estoque");
+    await page.goto(`/admin/stock?tab=movimentos&q=${encodeURIComponent(name)}`);
+    const movement = page.getByRole("row", { name: new RegExp(`${name}.*Premiação`) });
+    await expect(movement).toContainText("-5");
+    await expect(movement).toContainText("Premiação: Torneio E2E de sábado");
+
+    // não é venda: o produto não tem venda nenhuma
+    await page.goto("/admin/sales");
+    await expect(page.getByText(name)).toHaveCount(0);
+
+    // e já está sem estoque: ler de novo é recusado
+    await page.goto("/admin/premiacoes");
+    await expect(page.getByPlaceholder("Leia o código de barras ou digite o nome")).toBeFocused(); // a tela já carregou: sem isso o primeiro dígito se perde
+    await scan(barcode);
+    await expect(notice).toContainText("está sem estoque nesta loja");
   });
   test("o administrador do sistema criado pelo script, sem lojista, entra direto no painel do sistema", async ({ page }) => {
     test.skip(!process.env.DATABASE_URL, "precisa acessar o banco para criar o usuário pelo script");

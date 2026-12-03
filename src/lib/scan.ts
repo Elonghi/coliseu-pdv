@@ -95,6 +95,9 @@ export function createScanBuffer() {
   };
 }
 
+/** O que o PDV recebe ao lançar um produto na comanda ativa (POST /api/pos/comanda-item): o item, com a quantidade total dele na conta, e a conta atualizada. */
+export type LaunchResult = { added: { productId: string; name: string; unitPriceCents: number; quantity: number }; comanda: ScanComanda };
+
 /* O que a consulta de um código devolve ao PDV (GET /api/pos/scan). */
 export type ScanProduct = {
   id: string; sku: string; barcode: string | null; name: string; imageKey: string | null;

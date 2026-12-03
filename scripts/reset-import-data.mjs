@@ -31,10 +31,12 @@ try {
   await client.query("SET LOCAL lock_timeout = '30s'");
   // Comandas (migration 0020) referenciam produtos, jogadores e vendas: o reset precisa apagá-las antes. A migration pode ainda não ter rodado.
   const hasComandas = (await client.query("SELECT to_regclass('public.comanda_sessions') IS NOT NULL AS ok")).rows[0].ok;
+  // Premiações (migration 0022) também referenciam produtos e movimentações de estoque.
+  const hasPrizes = (await client.query("SELECT to_regclass('public.prize_awards') IS NOT NULL AS ok")).rows[0].ok;
   await client.query(`LOCK TABLE players,products,product_splits,supplier_product_mappings,sales,sale_items,payments,
     cash_movements,cash_sessions,inventory_count_items,inventory_counts,purchase_order_items,purchase_orders,
     player_credit_movements,stock_movements,bank_transactions,bank_imports,financial_settlements,financial_installments,financial_accounts,
-    fiscal_invoice_events,fiscal_invoice_items,fiscal_invoices,fiscal_dfe_documents,fiscal_import_batches${hasComandas ? ",comanda_events,comanda_order_items,comanda_orders,comanda_devices,comanda_sessions" : ""}
+    fiscal_invoice_events,fiscal_invoice_items,fiscal_invoices,fiscal_dfe_documents,fiscal_import_batches${hasPrizes ? ",prize_award_items,prize_awards" : ""}${hasComandas ? ",comanda_events,comanda_order_items,comanda_orders,comanda_devices,comanda_sessions" : ""}
     IN ACCESS EXCLUSIVE MODE`);
 
   const before = (await client.query(`SELECT
@@ -68,6 +70,10 @@ try {
   }
   await client.query("DELETE FROM payments");
   await client.query("DELETE FROM stock_movements");
+  if (hasPrizes) {
+    await client.query("DELETE FROM prize_award_items");
+    await client.query("DELETE FROM prize_awards");
+  }
   await client.query("DELETE FROM product_splits");
   await client.query("DELETE FROM sale_items");
   await client.query("DELETE FROM sales");

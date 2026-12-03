@@ -70,6 +70,9 @@ try {
   const comandaTables = ["comanda_events", "comanda_order_items", "comanda_orders", "comanda_devices", "comanda_sessions"];
   const hasComandas = await exists("comanda_sessions");
   if (hasComandas) tables.push(...comandaTables);
+  // Premiações (migration 0022) referenciam produtos e movimentações de estoque.
+  const hasPrizes = await exists("prize_awards");
+  if (hasPrizes) tables.push("prize_award_items", "prize_awards");
   const present = [];
   for (const table of tables) if (await exists(table)) present.push(table);
   await client.query(`LOCK TABLE ${present.join(",")} IN ACCESS EXCLUSIVE MODE`);
@@ -111,6 +114,10 @@ try {
   }
   await step("Pagamentos de vendas", "DELETE FROM payments");
   await step("Movimentações de estoque", "DELETE FROM stock_movements");
+  if (hasPrizes) {
+    await step("Itens de premiações", "DELETE FROM prize_award_items");
+    await step("Premiações", "DELETE FROM prize_awards");
+  }
   await step("Aberturas de box", "DELETE FROM product_splits");
   await step("Itens de venda", "DELETE FROM sale_items");
   await step("Vendas", "DELETE FROM sales");

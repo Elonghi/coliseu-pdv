@@ -155,6 +155,13 @@
       "when": 1795556100777,
       "tag": "0021_impressao_termica",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796308606717,
+      "tag": "0022_premiacoes",
+      "breakpoints": true
     }
   ]
 }

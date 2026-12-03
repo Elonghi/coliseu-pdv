@@ -267,6 +267,41 @@ export async function addCounterOrder(sessionId: string, items: unknown, userId:
   });
 }
 
+/* Janela em que uma nova leitura do mesmo atendente soma no último lançamento dele, em vez de abrir um pedido por leitura. */
+const MERGE_WINDOW_MINUTES = 10;
+
+/** Um produto lido no PDV com a comanda ativa: entra na conta como lançamento do balcão. Várias leituras seguidas do mesmo atendente ficam no mesmo
+ * pedido (o mesmo produto soma a quantidade), para a comanda não ganhar um pedido por bipe. Preço, estoque e situação são conferidos aqui. */
+export async function addScannedItem(sessionId: string, productId: string, userId: string) {
+  const ids = z.object({ sessionId: z.string().uuid(), productId: z.string().uuid() }).parse({ sessionId, productId });
+  return inTransaction(async (client) => {
+    await requireActiveStore(client, "lançar itens na comanda");
+    const session = (await client.query<{ comanda_id: string; status: string }>("SELECT comanda_id,status FROM comanda_sessions WHERE id=$1 FOR UPDATE", [ids.sessionId])).rows[0];
+    if (!session) throw new AppError("Comanda não encontrada.", 404);
+    if (session.status !== "OPEN") throw new AppError("Esta comanda já foi encerrada.", 409, "SESSION_CLOSED");
+    const [line] = await priceOrderItems(client, [{ productId: ids.productId, quantity: 1 }], { onlyOnMenu: false });
+
+    // Só soma em pedido do balcão, entregue, sem observação e do mesmo atendente: o resto (pedido do cliente, pedido com observação) fica como está.
+    const recent = (await client.query<{ id: string }>(`SELECT id FROM comanda_orders WHERE session_id=$1 AND source='COUNTER' AND status='DELIVERED'
+      AND created_by_id=$2 AND note IS NULL AND request_id IS NULL AND created_at > now() - make_interval(mins => $3) ORDER BY created_at DESC LIMIT 1`, [ids.sessionId, userId, MERGE_WINDOW_MINUTES])).rows[0];
+    let orderId: string;
+    if (recent) {
+      orderId = recent.id;
+      const bumped = await client.query("UPDATE comanda_order_items SET quantity=quantity+1 WHERE order_id=$1 AND product_id=$2 AND unit_price_cents=$3 AND canceled_at IS NULL AND quantity<99", [orderId, line.productId, line.unitPriceCents]);
+      if (!bumped.rowCount) await client.query("INSERT INTO comanda_order_items (order_id,product_id,product_name,unit_price_cents,quantity) VALUES ($1,$2,$3,$4,1)", [orderId, line.productId, line.name, line.unitPriceCents]);
+    } else {
+      orderId = await insertOrder(client, { sessionId: ids.sessionId, source: "COUNTER", lines: [line], userId });
+    }
+    await recordComandaEvent(client, {
+      type: recent ? "COUNTER_ITEM_ADDED" : "COUNTER_ORDER_CREATED", comandaId: session.comanda_id, sessionId: ids.sessionId, orderId, actorUserId: userId,
+      details: { via: "PDV", lines: [{ productId: line.productId, quantity: 1, unitPriceCents: line.unitPriceCents }] },
+    });
+    const total = (await client.query<{ quantity: number }>(`SELECT COALESCE(sum(i.quantity),0)::int AS quantity FROM comanda_order_items i JOIN comanda_orders o ON o.id=i.order_id
+      WHERE o.session_id=$1 AND i.product_id=$2 AND i.canceled_at IS NULL`, [ids.sessionId, line.productId])).rows[0].quantity;
+    return { productId: line.productId, name: line.name, unitPriceCents: line.unitPriceCents, quantity: total };
+  });
+}
+
 /** Trava a sessão e devolve a comanda dela, exigindo que ainda esteja aberta. */
 async function lockOpenSessionOfOrder(client: PoolClient, orderId: string) {
   const row = (await client.query<{ session_id: string; comanda_id: string; status: string; order_status: string }>(`SELECT s.id session_id,s.comanda_id,s.status,o.status order_status

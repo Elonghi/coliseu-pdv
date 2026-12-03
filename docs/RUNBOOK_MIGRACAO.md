@@ -331,3 +331,20 @@ SELECT proname FROM pg_proc WHERE proname LIKE 'comanda%' ORDER BY 1; -- comanda
 
 **Scripts de reset** (`reset-import-data.mjs` e `reset-to-invoice-entry.mjs`) passam a apagar também as aberturas, pedidos, aparelhos e auditoria das comandas (as comandas cadastradas e as configurações ficam).
 
+
+## 15. Premiações e lançamento de produtos na comanda pelo PDV
+
+**Migration 0022 `premiacoes`** (só acrescenta): novo tipo de movimentação de estoque `PRIZE`, as tabelas de loja `prize_awards` e `prize_award_items` (com RLS e gatilhos de mesma loja) e a coluna `stock_movements.prize_award_id`. Ordem de sempre: deploy do código, backup e `node scripts/migrate.mjs --apply` em seguida. O código antigo funciona com o banco novo, então voltar atrás é redeployar o commit anterior. Se a numeração colidir com outra migration que entre antes, renumere os arquivos e o `_journal.json` na ordem em que forem entrando.
+
+Depois de aplicar, confira no banco:
+
+```sql
+SELECT count(*) FROM pg_policies WHERE tablename LIKE 'prize%';  -- 2
+SELECT 1 FROM pg_enum e JOIN pg_type t ON t.oid=e.enumtypid WHERE t.typname='stock_movement_type' AND e.enumlabel='PRIZE';
+```
+
+**Premiações** (menu Operação > Premiações, permissão de estoque): a pessoa lê com a pistola (ou busca pelo nome) os produtos que vão como prêmio, diz para quê é (obrigatório, por exemplo o torneio) e confirma. A baixa é numa transação só (ou baixa tudo, ou nada) e fica numa movimentação do tipo "Premiação" no estoque, com o custo do momento num histórico próprio. **Não é venda**: não cria venda, pagamento, conta a receber nem lançamento no financeiro. Leva só o que há em estoque da loja ativa (na visão de todas as lojas a tela pede para escolher uma). Produto inativo pode ser premiado. Não há estorno pela tela: um erro se corrige com um ajuste de estoque (Estoque, Ajustar).
+
+**Lançar na comanda pelo PDV:** no caixa, ler o cartão da comanda (código de barras ou QR) deixa o PDV "lançando na comanda": os produtos lidos em seguida entram na conta dela, e não no carrinho da venda, sem abrir a tela da comanda. Um aviso fixo mostra qual comanda está ativa. O modo termina com **Esc**, ao ler outro cartão, no botão "Sair da comanda" ou após **90 segundos sem leitura** (para não lançar o produto do cliente seguinte na conta do anterior). Leituras seguidas do mesmo atendente somam no mesmo pedido do balcão (até 10 minutos entre uma e outra), em vez de abrir um pedido por bipe; cada leitura fica na auditoria da comanda ("Item somado pelo balcão (leitura)"). Preço, estoque (já descontando o que está reservado em comandas abertas) e situação da comanda são conferidos no servidor. O estoque só baixa quando a conta é cobrada. Exige a permissão de operar comandas.
+
+**Scripts de reset** (`reset-import-data.mjs` e `reset-to-invoice-entry.mjs`) passam a apagar também as premiações e seus itens (referenciam produtos).

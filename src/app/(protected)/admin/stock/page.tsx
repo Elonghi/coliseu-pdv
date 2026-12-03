@@ -17,7 +17,7 @@ import { stockCostSql, stockQuantitySql } from "@/modules/stock/ledger";
 
 export const dynamic = "force-dynamic";
 
-const movementLabel: Record<string, string> = { INITIAL: "Estoque inicial", MANUAL_IN: "Entrada manual", MANUAL_ADJUSTMENT: "Ajuste", RETURN: "Devolução", SALE: "Venda", SALE_CANCELLATION: "Cancelamento", FISCAL_ENTRY: "Entrada por NF-e", FISCAL_CANCELLATION: "Cancelamento de NF-e", BOX_SPLIT_OUT: "Box aberta", BOOSTER_SPLIT_IN: "Boosters gerados", INVENTORY_COUNT: "Contagem de inventário", PURCHASE_RECEIPT: "Recebimento de compra" };
+const movementLabel: Record<string, string> = { INITIAL: "Estoque inicial", MANUAL_IN: "Entrada manual", MANUAL_ADJUSTMENT: "Ajuste", RETURN: "Devolução", SALE: "Venda", SALE_CANCELLATION: "Cancelamento", FISCAL_ENTRY: "Entrada por NF-e", FISCAL_CANCELLATION: "Cancelamento de NF-e", BOX_SPLIT_OUT: "Box aberta", BOOSTER_SPLIT_IN: "Boosters gerados", INVENTORY_COUNT: "Contagem de inventário", PURCHASE_RECEIPT: "Recebimento de compra", PRIZE: "Premiação" };
 const tabs = ["produtos", "movimentos", "parado", "aberturas"] as const;
 type Tab = typeof tabs[number];
 
