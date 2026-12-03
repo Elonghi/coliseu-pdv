@@ -880,9 +880,14 @@ test.describe.serial("fluxos essenciais", () => {
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await expect(mode).toBeVisible(); // fechar a janela da conta não encerra o modo
+    // a lista do caixa passa a ser a conta da comanda (mesmo desenho dos itens da venda)
+    const list = page.getByTestId("comanda-items");
+    await expect(list).toContainText(`Itens da comanda ${number}`);
+    await expect(list.getByLabel(`Quantidade de ${name}`)).toHaveText("2");
     await scan(barcode);
     await expect(notice).toContainText(`lançado na comanda ${number} (3 no total)`);
-    await expect(items).toHaveText("7 itens"); // a venda em andamento não mudou
+    await expect(list.getByLabel(`Quantidade de ${name}`)).toHaveText("3");
+    await expect(items).toHaveText("3 itens"); // o contador acompanha a conta da comanda
     if (process.env.COMANDA_LINK_SECRET) {
       // o QR lido com o teclado em ABNT2: ":" vira "Ç" e "/" vira ";"
       const link = `https://pdv.exemplo.com.br/pedidos/${signComandaToken(comandaId, 1)}`;
@@ -892,9 +897,10 @@ test.describe.serial("fluxos essenciais", () => {
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
     }
-    // Esc encerra o modo (logo depois de fechar a janela da conta)
+    // Esc encerra o modo (logo depois de fechar a janela da conta) e a venda em andamento volta intacta
     await page.keyboard.press("Escape");
     await expect(mode).toHaveCount(0);
+    await expect(items).toHaveText("7 itens");
 
     // 7. cobrar a comanda pela janela; depois de paga, a leitura avisa que está livre
     await scan(`CMD${number}`);
@@ -972,14 +978,28 @@ test.describe.serial("fluxos essenciais", () => {
     await expect(mode).toContainText(`Lançando na comanda ${number}`);
     await expect(mode).toContainText("Cliente do Caixa");
     await page.keyboard.press("Escape"); // fecha a janela da conta; o modo continua
+    // a lista e o resumo do caixa passam a ser a conta da comanda (ainda vazia)
+    const list = page.getByTestId("comanda-items");
+    await expect(list).toContainText(`Itens da comanda ${number}`);
+    await expect(list).toContainText("ainda não tem itens");
+    await expect(page.getByRole("button", { name: /Cobrar comanda/ })).toBeDisabled();
     await scan(first.sku);
     await expect(notice).toContainText(`${first.name} lançado na comanda ${number} (1 no total)`);
+    await expect(list.locator("article")).toHaveCount(1);
+    await expect(list.getByLabel(`Quantidade de ${first.name}`)).toHaveText("1");
     await scan(first.sku);
     await expect(notice).toContainText(`(2 no total)`);
+    await expect(list.getByLabel(`Quantidade de ${first.name}`)).toHaveText("2");
     await scan(second.sku);
     await expect(notice).toContainText(`${second.name} lançado na comanda ${number} (1 no total)`);
+    // o produto novo entra no fim da lista, como no carrinho
+    await expect(list.locator("article").nth(0)).toContainText(first.name);
+    await expect(list.locator("article").nth(1)).toContainText(second.name);
+    await expect(list.locator("article").nth(1)).toContainText(/3,00/);
+    await expect(items).toHaveText("3 itens");
     await expect(mode).toContainText(/17,00/); // 2 × 7,00 + 3,00: o aviso acompanha a conta
-    await expect(items).toHaveText("0 itens"); // nada foi para o carrinho da venda
+    await expect(page.locator("aside")).toContainText(/17,00/); // e o resumo também
+    await expect(page.getByRole("button", { name: /Cobrar comanda/ })).toBeEnabled();
 
     // na comanda: um pedido do balcão só, com as duas linhas
     await page.goto(`/admin/comandas/${comandaId}`);
@@ -996,16 +1016,24 @@ test.describe.serial("fluxos essenciais", () => {
     await expect(items).toHaveText("1 itens");
     await scan(`CMD${number}`);
     await expect(mode).toBeVisible();
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape"); // fecha a janela da conta
+    // a lista mostra a conta que a comanda já tinha, e a venda em andamento fica guardada
+    await expect(list.getByLabel(`Quantidade de ${first.name}`)).toHaveText("2");
+    await expect(list.getByLabel(`Quantidade de ${second.name}`)).toHaveText("1");
+    await expect(page.locator("aside")).toContainText("A venda em andamento (1 itens) fica guardada");
+    await page.keyboard.press("Escape"); // sai do modo
     await expect(mode).toHaveCount(0);
+    await expect(items).toHaveText("1 itens"); // a venda voltou intacta
     await scan(second.sku);
     await expect(items).toHaveText("2 itens");
     await expect(notice).toContainText("lançado na venda");
 
-    // cobrar a conta da comanda no caixa encerra a comanda
-    await page.goto(`/admin/comandas/${comandaId}`);
-    await page.getByRole("link", { name: "Cobrar no PDV" }).click();
+    // cobrar a comanda direto do caixa (F4): abre a cobrança da conta, e pagar encerra a comanda
+    await scan(`CMD${number}`);
+    await expect(mode).toBeVisible(); // a leitura voltou: só então as teclas valem para a comanda
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("F4");
+    await expect(page.getByText(`Cobrando a comanda ${number}`)).toBeVisible();
     await page.getByRole("button", { name: /Finalizar venda/ }).click();
     await page.getByRole("button", { name: "Confirmar venda" }).click();
     await expect(page.getByText("Venda concluída")).toBeVisible();

@@ -103,6 +103,19 @@ export type ScanProduct = {
   id: string; sku: string; barcode: string | null; name: string; imageKey: string | null;
   salePriceCents: number; maxDiscountBps: number; stockQuantity: number; unitCode: string;
 };
+/** Uma linha da conta da comanda: o mesmo produto ao mesmo preço, somado. */
+export type ScanComandaItem = { productId: string; name: string; quantity: number; unitPriceCents: number };
+export const comandaItemKey = (item: Pick<ScanComandaItem, "productId" | "unitPriceCents">) => `${item.productId}:${item.unitPriceCents}`;
+
+/** Atualiza a lista que o caixa já mostra com a conta recém-lida do servidor, mantendo a ordem de chegada: quem já estava fica no lugar (com a quantidade
+ * nova), quem é novo entra no fim, como no carrinho, e quem saiu da conta sai da lista. */
+export function mergeComandaItems(shown: ScanComandaItem[], fresh: ScanComandaItem[]): ScanComandaItem[] {
+  const byKey = new Map(fresh.map((item) => [comandaItemKey(item), item]));
+  const kept = shown.flatMap((item) => byKey.get(comandaItemKey(item)) ?? []);
+  const known = new Set(kept.map(comandaItemKey));
+  return [...kept, ...fresh.filter((item) => !known.has(comandaItemKey(item)))];
+}
+
 export type ScanComanda = {
   comandaId: string; number: number; active: boolean;
   /** `null` quando a comanda está livre. */
@@ -110,7 +123,7 @@ export type ScanComanda = {
     id: string; playerName: string; provisional: boolean; openedAt: string; totalCents: number;
     /** Pedidos do cliente ainda não marcados como entregues. */
     pendingOrders: number;
-    items: { name: string; quantity: number; unitPriceCents: number }[];
+    items: ScanComandaItem[];
   };
 };
 export type ScanResult =

@@ -1,6 +1,6 @@
 import { pool } from "@/db";
 import { AppError } from "@/lib/errors";
-import { parseScan, type ScanComanda, type ScanProduct, type ScanResult } from "@/lib/scan";
+import { parseScan, type ScanComanda, type ScanComandaItem, type ScanProduct, type ScanResult } from "@/lib/scan";
 import { getSessionDetail, openSessionOf } from "@/modules/comandas/service";
 import { parseComandaToken, verifyComandaToken } from "@/modules/comandas/token";
 import { productOfActiveStoreSql, stockQuantitySql } from "@/modules/stock/ledger";
@@ -36,13 +36,13 @@ async function describeComanda(comanda: ComandaRecord): Promise<ScanResult> {
   const base = { comandaId: comanda.id, number: comanda.number, active: comanda.active };
   if (!detail || detail.status !== "OPEN") return { type: "comanda", comanda: { ...base, session: null } };
   // Uma linha por produto e preço: o mesmo item pedido duas vezes aparece somado.
-  const lines = new Map<string, NonNullable<ScanComanda["session"]>["items"][number]>();
+  const lines = new Map<string, ScanComandaItem>();
   for (const item of detail.orders.flatMap((order) => order.items)) {
     if (item.canceled_at) continue;
     const key = `${item.product_id}:${item.unit_price_cents}`;
     const line = lines.get(key);
     if (line) line.quantity += item.quantity;
-    else lines.set(key, { name: item.product_name, quantity: item.quantity, unitPriceCents: item.unit_price_cents });
+    else lines.set(key, { productId: item.product_id, name: item.product_name, quantity: item.quantity, unitPriceCents: item.unit_price_cents });
   }
   return { type: "comanda", comanda: { ...base, session: {
     id: detail.id, playerName: detail.player_name, provisional: detail.provisional, openedAt: detail.opened_at.toISOString(),

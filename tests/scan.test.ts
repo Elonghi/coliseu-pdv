@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
-import { barcodeProblem, comandaCode, createScanBuffer, looksLikeBarcode, normalizeBarcode, parseScan } from "@/lib/scan";
+import { barcodeProblem, comandaCode, createScanBuffer, looksLikeBarcode, mergeComandaItems, normalizeBarcode, parseScan } from "@/lib/scan";
 import { signComandaToken } from "@/modules/comandas/token";
 
 /* O que a pistola "digita" quando o computador está em ABNT2 e ela em teclado americano. */
@@ -62,6 +62,18 @@ describe("leitura da pistola", () => {
     expect(barcodeProblem("9".repeat(65))).toMatch(/64/);
     expect(looksLikeBarcode("7894900011517")).toBe(true);
     expect(looksLikeBarcode("coca 2l")).toBe(false);
+  });
+
+  it("a lista da comanda no caixa mantém a ordem de chegada: o novo entra no fim e a quantidade atualiza no lugar", () => {
+    const item = (productId: string, name: string, quantity: number, unitPriceCents = 1000) => ({ productId, name, quantity, unitPriceCents });
+    const shown = [item("b", "Cerveja", 2), item("a", "Água", 1)]; // ordem de chegada, não a alfabética
+    const fresh = [item("a", "Água", 1), item("b", "Cerveja", 3), item("c", "Carta", 1, 5000)]; // o servidor devolve por nome
+    expect(mergeComandaItems(shown, fresh).map((line) => [line.name, line.quantity])).toEqual([["Cerveja", 3], ["Água", 1], ["Carta", 1]]);
+    // quem saiu da conta sai da lista; o mesmo produto a outro preço é outra linha, no fim
+    expect(mergeComandaItems(shown, [item("a", "Água", 1), item("b", "Cerveja", 1, 1200)]).map((line) => [line.name, line.unitPriceCents])).toEqual([["Água", 1000], ["Cerveja", 1200]]);
+    // primeira leitura do cartão: vale a ordem do servidor
+    expect(mergeComandaItems([], fresh)).toEqual(fresh);
+    expect(mergeComandaItems(shown, [])).toEqual([]);
   });
 
   it("separa a rajada da pistola da digitação", () => {

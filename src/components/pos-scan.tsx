@@ -1,10 +1,10 @@
 "use client";
 import { useEffect, useRef } from "react";
 import Link from "next/link";
-import { CircleAlert, CircleCheck, TriangleAlert, X } from "lucide-react";
+import { CircleAlert, CircleCheck, ShoppingCart, TriangleAlert, X } from "lucide-react";
 import { formatDateTime } from "@/lib/format";
 import { formatMoney } from "@/lib/money";
-import type { ScanComanda } from "@/lib/scan";
+import { comandaItemKey, type ScanComanda, type ScanComandaItem } from "@/lib/scan";
 
 export type ReadNotice = { tone: "ok" | "warn" | "error"; text: string };
 
@@ -18,6 +18,21 @@ export function ScanNotice({ notice, onDismiss }: { notice: ReadNotice | null; o
     <Icon size={18} className="shrink-0"/><span className="flex-1">{notice.text}</span>
     <button type="button" onClick={onDismiss} aria-label="Dispensar aviso"><X size={16}/></button>
   </div></div>;
+}
+
+/** A conta da comanda ativa no caixa, no mesmo desenho dos itens da venda: aparece ao ler o cartão e cresce a cada produto lido. O último lançado fica em destaque. */
+export function ComandaItemsCard({ number, playerName, items, last }: { number: number; playerName: string; items: ScanComandaItem[]; last: string | null }) {
+  const count = items.reduce((sum, item) => sum + item.quantity, 0);
+  return <div className="card" data-testid="comanda-items">
+    <div className="p-4 flex items-center gap-2"><ShoppingCart size={19}/><h2 className="font-black">Itens da comanda {number}</h2><span className="text-sm text-gray-500">{playerName}</span><span className="badge badge-ok ml-auto">{count} itens</span></div>
+    {items.length === 0
+      ? <div className="text-center p-14 text-gray-400"><ShoppingCart className="mx-auto mb-3" size={42}/><p>Esta comanda ainda não tem itens. Leia um produto para lançar.</p></div>
+      : <div className="grid">{items.map((item) => <article key={comandaItemKey(item)} className={`p-4 border-t grid sm:grid-cols-[1fr_auto_auto] gap-3 items-center ${comandaItemKey(item) === last ? "bg-emerald-50" : ""}`}>
+        <div><b>{item.name}</b><p className="text-sm text-gray-500">{formatMoney(item.unitPriceCents)} cada</p></div>
+        <b className="w-10 text-center" aria-label={`Quantidade de ${item.name}`}>{item.quantity}</b>
+        <b className="min-w-24 text-right">{formatMoney(item.unitPriceCents * item.quantity)}</b>
+      </article>)}</div>}
+  </div>;
 }
 
 /** A conta de uma comanda lida no caixa: ver os itens sem perder a venda em andamento. */
