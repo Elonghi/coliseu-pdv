@@ -687,3 +687,17 @@ body:has(dialog[open]) { overflow: hidden; }
 .cmd-sheet-body label { display: grid; gap: .35rem; color: #344054; font-size: .85rem; font-weight: 700; }
 .cmd-sheet-body input { min-height: 46px; padding: 0 .8rem; border: 1px solid #d0d5dd; border-radius: 12px; font: inherit; font-weight: 400; }
 .cmd-sheet-actions { display: grid; grid-template-columns: 1fr 2fr; gap: .6rem; }
+
+/* Busca de produtos nas notas fiscais (modais de código de barras e de nome). */
+.fis-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-bottom: 1rem; }
+.fis-summary { margin: 0; color: var(--ink-soft); }
+.fis-list { display: grid; gap: .6rem; max-height: min(50vh, 30rem); overflow-y: auto; padding-right: .15rem; }
+.fis-hit { display: grid; gap: .45rem; padding: .8rem .9rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.fis-hit-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem .8rem; }
+.fis-hit-title { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.fis-hit-meta { margin: 0; color: var(--muted); font-size: .85rem; }
+.fis-items { margin: 0; padding: 0; list-style: none; display: grid; gap: .35rem; }
+.fis-items li { display: grid; gap: .1rem; padding: .45rem .6rem; border-radius: 8px; background: var(--surface-soft); }
+.fis-item-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .3rem .6rem; }
+.fis-item-meta { color: var(--muted); font-size: .8rem; }
+.fis-hit-link { justify-self: start; font-weight: 700; font-size: .85rem; }
