@@ -37,6 +37,22 @@ export function normalizeBarcode(raw: string | null | undefined) {
   return (/^[\d\s]+$/.test(code) ? code.replace(/\s/g, "") : code) || null;
 }
 
+/** Formas em que o mesmo código aparece: o EAN-13 pode vir como GTIN-14 (com zeros à frente) e o UPC-A de 12 dígitos como EAN-13. */
+export function barcodeVariants(raw: string): string[] {
+  const code = normalizeBarcode(raw);
+  if (!code) return [];
+  const variants = new Set([code]);
+  if (/^\d+$/.test(code)) {
+    const bare = code.replace(/^0+/, "");
+    // Código curto demais não é expandido: com zeros à frente, qualquer número pequeno acharia notas que não têm nada a ver.
+    if (bare.length >= 7) {
+      variants.add(bare);
+      for (const size of [8, 12, 13, 14]) if (bare.length <= size) variants.add(bare.padStart(size, "0"));
+    }
+  }
+  return [...variants];
+}
+
 /** Por que um texto não pode ser o código de barras de um produto (ou `null` se pode). */
 export function barcodeProblem(code: string) {
   if (parseScan(code)?.kind !== "code") return "Esse é o código de uma comanda, não de um produto.";

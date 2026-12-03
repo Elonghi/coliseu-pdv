@@ -9,6 +9,7 @@ import { pool } from "@/db";
 import { formatDate, formatSigned } from "@/lib/format";
 import { formatMoney } from "@/lib/money";
 import { queryHref } from "@/lib/query-string";
+import { barcodeVariants, normalizeBarcode } from "@/lib/scan";
 import { splitProductAction, stockAction } from "@/modules/admin/actions";
 import { requireUser } from "@/modules/auth/session";
 import { stockByStore } from "@/modules/stock/breakdown";
@@ -20,7 +21,7 @@ const movementLabel: Record<string, string> = { INITIAL: "Estoque inicial", MANU
 const tabs = ["produtos", "movimentos", "parado", "aberturas"] as const;
 type Tab = typeof tabs[number];
 
-type ProductRow = { id: string; sku: string; name: string; stock_quantity: number; minimum_stock: number; cost_cents: number; active: boolean; is_loose_booster: boolean; store_id: string | null };
+type ProductRow = { id: string; sku: string; name: string; stock_quantity: number; minimum_stock: number; cost_cents: number; active: boolean; is_loose_booster: boolean; store_id: string | null; barcode: string | null };
 type MovementRow = { id: string; type: string; quantity_delta: number; previous_quantity: number; new_quantity: number; notes: string | null; created_at: Date; product: string; username: string };
 type DormantRow = { id: string; sku: string; name: string; stock_quantity: number; cost_cents: number; tied_cents: number; last_sale_at: Date | null };
 type SplitRow = { id: string; source_name: string; output_name: string; source_quantity: number; output_quantity: number; source_unit_cost_cents: number; output_unit_cost_cents: number; output_sale_price_cents: number; created_at: Date; user_name: string };
@@ -47,6 +48,10 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
   const status = query.status === "low" || query.status === "empty" || query.status === "in" ? query.status : "all";
   const movementType = query.type && query.type in movementLabel ? query.type : "";
   const q = query.q?.trim().slice(0, 120) ?? "";
+  // A busca também acha pelo código de barras: parte do código, ou o código lido pela pistola (que pode vir com zeros à frente, como EAN-13 no lugar de UPC-A).
+  const barcodes = barcodeVariants(q);
+  const typedBarcode = normalizeBarcode(q) ?? q;
+  const matchedByBarcode = (product: { barcode: string | null }) => Boolean(q && product.barcode && (barcodes.includes(product.barcode) || product.barcode.includes(typedBarcode)));
   const statusCondition = status === "in" ? `AND ${stockQuantitySql("p")}>0` : status === "empty" ? `AND ${stockQuantitySql("p")}=0` : status === "low" ? `AND ${stockQuantitySql("p")}>0 AND ${stockQuantitySql("p")}<=p.minimum_stock` : "";
   const PRODUCT_LIMIT = 500;
 
@@ -54,8 +59,8 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
     pool.query<{ total: number; active_count: number; empty: number; low: number; value_cents: number }>(`SELECT count(*)::int total,count(*) FILTER (WHERE active)::int active_count,count(*) FILTER (WHERE q=0)::int empty,count(*) FILTER (WHERE q>0 AND q<=minimum_stock)::int low,COALESCE(sum(q::bigint*c),0)::float8 value_cents FROM (SELECT p.active,p.minimum_stock,${stockQuantitySql("p")} q,${stockCostSql("p")} c FROM products p) x`),
     pool.query<{ id: string; sku: string; name: string; stock_quantity: number; cost_cents: number }>(`SELECT p.id,p.sku,p.name,${stockQuantitySql("p")} AS stock_quantity,${stockCostSql("p")} AS cost_cents FROM products p WHERE p.can_split_into_boosters=true AND p.is_loose_booster=false AND ${stockQuantitySql("p")}>0 ORDER BY p.name`),
     pool.query<{ id: string; sku: string; name: string }>("SELECT id,sku,name FROM products ORDER BY active DESC,name"),
-    tab === "produtos" ? pool.query<ProductRow>(`SELECT p.id,p.sku,p.name,${stockQuantitySql("p")} AS stock_quantity,p.minimum_stock,${stockCostSql("p")} AS cost_cents,p.active,p.is_loose_booster,p.store_id FROM products p WHERE ($1='' OR p.name ILIKE $2 OR p.sku ILIKE $2) ${statusCondition} ORDER BY p.active DESC,p.name LIMIT ${PRODUCT_LIMIT}`, [q, `%${q}%`]) : null,
-    tab === "movimentos" ? pool.query<MovementRow>("SELECT sm.id,sm.type,sm.quantity_delta,sm.previous_quantity,sm.new_quantity,sm.notes,sm.created_at,p.name product,COALESCE(u.name,'Automático') username FROM stock_movements sm JOIN products p ON p.id=sm.product_id LEFT JOIN users u ON u.id=sm.user_id WHERE ($1='' OR p.name ILIKE $2 OR p.sku ILIKE $2) AND ($3='' OR sm.type::text=$3) ORDER BY sm.created_at DESC LIMIT 100", [q, `%${q}%`, movementType]) : null,
+    tab === "produtos" ? pool.query<ProductRow>(`SELECT p.id,p.sku,p.name,${stockQuantitySql("p")} AS stock_quantity,p.minimum_stock,${stockCostSql("p")} AS cost_cents,p.active,p.is_loose_booster,p.store_id,p.barcode FROM products p WHERE ($1='' OR p.name ILIKE $2 OR p.sku ILIKE $2 OR p.barcode ILIKE $2 OR p.barcode = ANY($3::text[])) ${statusCondition} ORDER BY p.active DESC,p.name LIMIT ${PRODUCT_LIMIT}`, [q, `%${q}%`, barcodes]) : null,
+    tab === "movimentos" ? pool.query<MovementRow>("SELECT sm.id,sm.type,sm.quantity_delta,sm.previous_quantity,sm.new_quantity,sm.notes,sm.created_at,p.name product,COALESCE(u.name,'Automático') username FROM stock_movements sm JOIN products p ON p.id=sm.product_id LEFT JOIN users u ON u.id=sm.user_id WHERE ($1='' OR p.name ILIKE $2 OR p.sku ILIKE $2 OR p.barcode ILIKE $2 OR p.barcode = ANY($4::text[])) AND ($3='' OR sm.type::text=$3) ORDER BY sm.created_at DESC LIMIT 100", [q, `%${q}%`, movementType, barcodes]) : null,
     tab === "parado" ? pool.query<DormantRow>(`SELECT x.id,x.sku,x.name,x.stock_quantity,x.cost_cents,(x.stock_quantity*x.cost_cents)::int tied_cents,x.last_sale_at FROM (SELECT p.id,p.sku,p.name,${stockQuantitySql("p")} AS stock_quantity,${stockCostSql("p")} AS cost_cents,max(s.created_at) last_sale_at FROM products p LEFT JOIN sale_items si ON si.product_id=p.id LEFT JOIN sales s ON s.id=si.sale_id AND s.status='CONFIRMED' WHERE p.active=true GROUP BY p.id) x WHERE x.stock_quantity>0 AND (x.last_sale_at IS NULL OR x.last_sale_at<now()-interval '90 days') ORDER BY tied_cents DESC LIMIT 50`) : null,
     tab === "aberturas" ? pool.query<SplitRow>("SELECT ps.id,s.name source_name,o.name output_name,ps.source_quantity,ps.output_quantity,ps.source_unit_cost_cents,ps.output_unit_cost_cents,ps.output_sale_price_cents,ps.created_at,u.name user_name FROM product_splits ps JOIN products s ON s.id=ps.source_product_id JOIN products o ON o.id=ps.output_product_id JOIN users u ON u.id=ps.user_id ORDER BY ps.created_at DESC LIMIT 30") : null,
   ]);
@@ -109,7 +114,7 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
 
     {products && <>
       <FilterBar clearHref="/admin/stock" hasFilters={hasFilters}>
-        <SearchField defaultValue={q} placeholder="Nome ou SKU do produto"/>
+        <SearchField defaultValue={q} placeholder="Nome, SKU ou código de barras" selectOnEnter/>
         <Chips label="Situação" items={[
           { label: "Todos", href: queryHref("/admin/stock", query, { status: null }), active: status === "all", count: summary.total },
           { label: "Com estoque", href: queryHref("/admin/stock", query, { status: "in" }), active: status === "in", count: summary.total - summary.empty },
@@ -123,7 +128,7 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
           <tbody>{products.rows.map((product) => {
             const state = situation(product.stock_quantity, product.minimum_stock);
             return <tr key={product.id}>
-              <td className="cell-wrap"><span className="cell-main"><b>{product.name}</b><small>{product.sku}{product.is_loose_booster && " · Booster avulso"}{!product.active && " · Inativo — revise preço e cadastro"}</small><ProductStoreTag storeId={product.store_id} stores={user.stores} showStore={user.consolidated}/></span></td>
+              <td className="cell-wrap"><span className="cell-main"><b>{product.name}</b><small>{product.sku}{matchedByBarcode(product) && <> · cód. barras <span className="mono">{product.barcode}</span></>}{product.is_loose_booster && " · Booster avulso"}{!product.active && " · Inativo — revise preço e cadastro"}</small><ProductStoreTag storeId={product.store_id} stores={user.stores} showStore={user.consolidated}/></span></td>
               <td className="num"><b>{product.stock_quantity}</b><StoreBreakdown parts={breakdown?.get(product.id)}/></td>
               <td className="num muted">{product.minimum_stock}</td>
               <td><Badge tone={state.tone} dot>{state.label}</Badge></td>
@@ -141,7 +146,7 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
 
     {movements && <>
       <FilterBar clearHref="/admin/stock?tab=movimentos" hasFilters={hasFilters}>
-        <SearchField defaultValue={q} placeholder="Nome ou SKU do produto"/>
+        <SearchField defaultValue={q} placeholder="Nome, SKU ou código de barras" selectOnEnter/>
         <label className="toolbar-field">Tipo de movimentação<select className="field" name="type" defaultValue={movementType}><option value="">Todos os tipos</option>{Object.entries(movementLabel).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       </FilterBar>
       <section className="card">

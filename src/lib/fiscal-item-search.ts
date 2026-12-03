@@ -1,5 +1,3 @@
-import { normalizeBarcode } from "@/lib/scan";
-
 /* Busca de itens nas notas fiscais: quais notas trazem um produto, achado pelo código de barras ou pelo nome.
  * Este módulo é puro (sem banco e sem DOM): tipos do resultado e regras de como o texto digitado vira filtro. */
 
@@ -66,22 +64,6 @@ const PLAIN = ACCENT_GROUPS.flatMap(([accents, plain]) => [plain.repeat(accents.
 
 /** Trecho de SQL que tira os acentos de uma coluna. Só recebe nomes de coluna escritos no código, nunca texto do usuário. */
 export const foldSql = (column: string) => `translate(${column}, '${ACCENTED}', '${PLAIN}')`;
-
-/** Formas em que o mesmo código aparece: o EAN-13 pode vir como GTIN-14 (com zeros à frente) e o UPC-A de 12 dígitos como EAN-13. */
-export function barcodeVariants(raw: string): string[] {
-  const code = normalizeBarcode(raw);
-  if (!code) return [];
-  const variants = new Set([code]);
-  if (/^\d+$/.test(code)) {
-    const bare = code.replace(/^0+/, "");
-    // Código curto demais não é expandido: com zeros à frente, qualquer número pequeno acharia notas que não têm nada a ver.
-    if (bare.length >= 7) {
-      variants.add(bare);
-      for (const size of [8, 12, 13, 14]) if (bare.length <= size) variants.add(bare.padStart(size, "0"));
-    }
-  }
-  return [...variants];
-}
 
 const escapeLike = (value: string) => value.replace(/[\\%_]/g, "\\$&");
 

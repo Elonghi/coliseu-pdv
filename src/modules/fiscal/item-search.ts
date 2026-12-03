@@ -1,9 +1,10 @@
 import { pool } from "@/db";
 import { AppError } from "@/lib/errors";
 import {
-  barcodeVariants, foldSql, MAX_QUERY_LENGTH, MIN_CODE_LENGTH, MIN_NAME_LENGTH, namePatterns, typedLength,
+  foldSql, MAX_QUERY_LENGTH, MIN_CODE_LENGTH, MIN_NAME_LENGTH, namePatterns, typedLength,
   type FoundInvoice, type FoundInvoices, type FoundItem, type InvoiceStatus, type MatchReason, type SearchMode,
 } from "@/lib/fiscal-item-search";
+import { barcodeVariants } from "@/lib/scan";
 
 /* Quais notas trazem um produto. Roda com o escopo da requisição: as travas do banco já limitam às lojas que a pessoa enxerga
  * (uma loja, ou todas as dela na visão consolidada). Notas só com resumo da SEFAZ não têm itens e por isso não aparecem. */

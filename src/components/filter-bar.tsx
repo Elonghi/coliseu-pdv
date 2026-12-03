@@ -53,16 +53,19 @@ export function FilterBar({ children, clearHref, hasFilters, className = "" }: {
   </form>;
 }
 
-export function SearchField({ name = "q", defaultValue, placeholder, label, className = "toolbar-grow" }: {
+/** `selectOnEnter`: ao apertar Enter o texto fica selecionado, então a próxima leitura da pistola (que termina em Enter) substitui o código anterior em vez de emendar nele. */
+export function SearchField({ name = "q", defaultValue, placeholder, label, className = "toolbar-grow", selectOnEnter }: {
   name?: string;
   defaultValue?: string;
   placeholder: string;
   label?: string;
   className?: string;
+  selectOnEnter?: boolean;
 }) {
   return <label className={`toolbar-field ${className}`}>
     {label ?? "Buscar"}
-    <span className="search-box"><Search size={16}/><input className="field" type="search" name={name} defaultValue={defaultValue} placeholder={placeholder} autoComplete="off"/></span>
+    <span className="search-box"><Search size={16}/><input className="field" type="search" name={name} defaultValue={defaultValue} placeholder={placeholder} autoComplete="off"
+      onKeyDown={selectOnEnter ? (event) => { if (event.key === "Enter") event.currentTarget.select(); } : undefined}/></span>
   </label>;
 }
 
