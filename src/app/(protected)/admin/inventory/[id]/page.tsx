@@ -7,6 +7,7 @@ import { Badge, Chips, EmptyState, PageHeader, StatCard, type Tone } from "@/com
 import { pool } from "@/db";
 import { formatSigned } from "@/lib/format";
 import { queryHref } from "@/lib/query-string";
+import { barcodeMatchesSearch } from "@/lib/scan";
 import { permissions } from "@/modules/auth/permissions";
 import { requirePermission } from "@/modules/auth/session";
 import {
@@ -21,6 +22,7 @@ type InventoryItem = {
   id: string;
   sku: string;
   name: string;
+  barcode: string | null;
   expected_quantity: number;
   counted_quantity: number | null;
   notes: string | null;
@@ -34,7 +36,7 @@ export default async function InventoryDetail({ params, searchParams }: { params
   const query = await searchParams;
   const [count, items] = await Promise.all([
     pool.query("SELECT id,name,status,notes,created_at,finalized_at FROM inventory_counts WHERE id=$1", [id]),
-    pool.query<InventoryItem>(`SELECT i.id,p.sku,p.name,i.expected_quantity,i.counted_quantity,i.notes
+    pool.query<InventoryItem>(`SELECT i.id,p.sku,p.name,p.barcode,i.expected_quantity,i.counted_quantity,i.notes
       FROM inventory_count_items i JOIN products p ON p.id=i.product_id
       WHERE i.count_id=$1 ORDER BY p.name`, [id]),
   ]);
@@ -50,7 +52,7 @@ export default async function InventoryDetail({ params, searchParams }: { params
   const filter = query.filter === "pending" || query.filter === "diff" ? query.filter : "";
   const q = query.q?.trim().toLocaleLowerCase("pt-BR") ?? "";
   const visible = items.rows.filter((row) =>
-    (!q || row.name.toLocaleLowerCase("pt-BR").includes(q) || row.sku.toLocaleLowerCase("pt-BR").includes(q))
+    (!q || row.name.toLocaleLowerCase("pt-BR").includes(q) || row.sku.toLocaleLowerCase("pt-BR").includes(q) || barcodeMatchesSearch(row.barcode, q))
     && (filter === "" || (filter === "pending" && row.counted_quantity === null) || (filter === "diff" && row.counted_quantity !== null && row.counted_quantity !== row.expected_quantity)));
   const base = `/admin/inventory/${id}`;
 
@@ -86,7 +88,7 @@ export default async function InventoryDetail({ params, searchParams }: { params
     </section>
 
     <FilterBar clearHref={base} hasFilters={Boolean(q || filter)}>
-      <SearchField defaultValue={query.q} placeholder="Nome ou SKU do produto"/>
+      <SearchField defaultValue={query.q} placeholder="Nome, SKU ou código de barras" selectOnEnter/>
       <Chips label="Mostrar" items={[
         { label: "Todos", href: queryHref(base, query, { filter: null }), active: !filter, count: total },
         { label: "Pendentes", href: queryHref(base, query, { filter: "pending" }), active: filter === "pending", count: total - counted, tone: total - counted ? "warn" : undefined },
@@ -105,12 +107,12 @@ export default async function InventoryDetail({ params, searchParams }: { params
             ? <ActionForm key={item.id} action={inventoryItemAction} inline submitLabel="Salvar" submitVariant={item.counted_quantity === null ? "primary" : "ghost"} className="row-form grid-cols-1 md:grid-cols-[minmax(0,1fr)_120px_minmax(0,1fr)_96px]">
               <input type="hidden" name="countId" value={id}/>
               <input type="hidden" name="itemId" value={item.id}/>
-              <span className="cell-main"><b>{item.name}</b><small>{item.sku} · Sistema: {item.expected_quantity}{difference !== null && difference !== 0 && <> · <b className={difference > 0 ? "pos" : "neg"}>{formatSigned(difference)}</b></>}</small></span>
+              <span className="cell-main"><b>{item.name}</b><small>{item.sku}{barcodeMatchesSearch(item.barcode, q) && <> · cód. barras <span className="mono">{item.barcode}</span></>} · Sistema: {item.expected_quantity}{difference !== null && difference !== 0 && <> · <b className={difference > 0 ? "pos" : "neg"}>{formatSigned(difference)}</b></>}</small></span>
               <input className="field" type="number" min="0" name="countedQuantity" defaultValue={item.counted_quantity ?? ""} placeholder="Contado" aria-label={`Quantidade contada de ${item.name}`} required/>
               <input className="field" name="notes" defaultValue={item.notes ?? ""} placeholder="Observação (opcional)" aria-label={`Observação sobre ${item.name}`}/>
             </ActionForm>
             : <article key={item.id} className="row-form grid-cols-2 md:grid-cols-[minmax(0,1fr)_110px_110px_110px_minmax(0,1fr)]">
-              <span className="cell-main col-span-2 md:col-span-1"><b>{item.name}</b><small>{item.sku}</small></span>
+              <span className="cell-main col-span-2 md:col-span-1"><b>{item.name}</b><small>{item.sku}{barcodeMatchesSearch(item.barcode, q) && <> · cód. barras <span className="mono">{item.barcode}</span></>}</small></span>
               <span>{item.expected_quantity}</span>
               <span>{item.counted_quantity ?? "—"}</span>
               <span>{difference === null ? "—" : <Badge tone={difference === 0 ? "ok" : "danger"}>{difference === 0 ? "Sem diferença" : formatSigned(difference)}</Badge>}</span>

@@ -53,6 +53,13 @@ export function barcodeVariants(raw: string): string[] {
   return [...variants];
 }
 
+/** O código de barras de um produto casa com o texto digitado na busca: parte do código, ou o código lido pela pistola (com as formas equivalentes). */
+export function barcodeMatchesSearch(barcode: string | null | undefined, search: string) {
+  const typed = normalizeBarcode(search);
+  if (!barcode || !typed) return false;
+  return barcodeVariants(typed).includes(barcode) || barcode.toLocaleLowerCase("pt-BR").includes(typed.toLocaleLowerCase("pt-BR"));
+}
+
 /** Por que um texto não pode ser o código de barras de um produto (ou `null` se pode). */
 export function barcodeProblem(code: string) {
   if (parseScan(code)?.kind !== "code") return "Esse é o código de uma comanda, não de um produto.";

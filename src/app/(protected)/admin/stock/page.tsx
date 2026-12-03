@@ -9,7 +9,7 @@ import { pool } from "@/db";
 import { formatDate, formatSigned } from "@/lib/format";
 import { formatMoney } from "@/lib/money";
 import { queryHref } from "@/lib/query-string";
-import { barcodeVariants, normalizeBarcode } from "@/lib/scan";
+import { barcodeMatchesSearch, barcodeVariants } from "@/lib/scan";
 import { splitProductAction, stockAction } from "@/modules/admin/actions";
 import { requireUser } from "@/modules/auth/session";
 import { stockByStore } from "@/modules/stock/breakdown";
@@ -50,8 +50,7 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
   const q = query.q?.trim().slice(0, 120) ?? "";
   // A busca também acha pelo código de barras: parte do código, ou o código lido pela pistola (que pode vir com zeros à frente, como EAN-13 no lugar de UPC-A).
   const barcodes = barcodeVariants(q);
-  const typedBarcode = normalizeBarcode(q) ?? q;
-  const matchedByBarcode = (product: { barcode: string | null }) => Boolean(q && product.barcode && (barcodes.includes(product.barcode) || product.barcode.includes(typedBarcode)));
+  const matchedByBarcode = (product: { barcode: string | null }) => barcodeMatchesSearch(product.barcode, q);
   const statusCondition = status === "in" ? `AND ${stockQuantitySql("p")}>0` : status === "empty" ? `AND ${stockQuantitySql("p")}=0` : status === "low" ? `AND ${stockQuantitySql("p")}>0 AND ${stockQuantitySql("p")}<=p.minimum_stock` : "";
   const PRODUCT_LIMIT = 500;
 
