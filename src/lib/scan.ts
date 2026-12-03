@@ -9,6 +9,8 @@ export const comandaCode = (number: number) => `CMD${String(number).padStart(4, 
 
 export type ParsedScan =
   | { kind: "comanda-number"; number: number }
+  /** Só o número com quatro dígitos ("0010" = comanda 10, "0100" = comanda 100). Pode ser também um código curto de produto: quem resolve decide (ver `resolveScan`). */
+  | { kind: "comanda-digits"; number: number; code: string }
   | { kind: "comanda-link"; token: string }
   | { kind: "code"; code: string };
 
@@ -25,6 +27,9 @@ export function parseScan(raw: string): ParsedScan | null {
   if (card && Number(card[1]) > 0) return { kind: "comanda-number", number: Number(card[1]) };
   const link = COMANDA_LINK.exec(text.includes("PEDIDOS") ? swapCase(text) : text);
   if (link) return { kind: "comanda-link", token: link[1] };
+  // Cartão com o número da comanda em quatro dígitos, com zeros à frente. Com menos ou mais dígitos (um SKU digitado, um EAN) segue como código.
+  const digits = /^\d{4}$/.test(text) ? Number(text) : 0;
+  if (digits > 0) return { kind: "comanda-digits", number: digits, code: text };
   return { kind: "code", code: text };
 }
 
@@ -62,7 +67,8 @@ export function barcodeMatchesSearch(barcode: string | null | undefined, search:
 
 /** Por que um texto não pode ser o código de barras de um produto (ou `null` se pode). */
 export function barcodeProblem(code: string) {
-  if (parseScan(code)?.kind !== "code") return "Esse é o código de uma comanda, não de um produto.";
+  const kind = parseScan(code)?.kind;
+  if (kind !== "code" && kind !== "comanda-digits") return "Esse é o código de uma comanda, não de um produto.";
   if (code.length > 64) return "O código de barras tem no máximo 64 caracteres.";
   return null;
 }

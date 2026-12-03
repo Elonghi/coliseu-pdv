@@ -50,6 +50,17 @@ export async function resolveScan(raw: string, options: { canViewComandas: boole
   const parsed = parseScan(raw);
   if (!parsed) return { type: "not-found", message: "Nenhum código lido." };
   if (parsed.kind === "code") return findProduct(parsed.code);
+  if (parsed.kind === "comanda-digits") {
+    // Quatro dígitos ("0010") são o cartão da comanda 10, mas também podem ser um código curto de produto. A comanda vale primeiro, quando existe
+    // nesta loja: o erro contrário lançaria um produto qualquer na venda sem ninguém perceber. Sem comanda com esse número, segue como produto.
+    if (options.canViewComandas) {
+      const comanda = await comandaBy("number", parsed.number);
+      if (comanda) return describeComanda(comanda);
+    }
+    const product = await findProduct(parsed.code);
+    if (product.type !== "not-found" || !options.canViewComandas) return product;
+    return { type: "not-found", message: `Código ${parsed.code}: não existe a comanda ${parsed.number} nesta loja e nenhum produto tem esse código.` };
+  }
   if (!options.canViewComandas) throw new AppError("Você não tem permissão para ver comandas.", 403, "FORBIDDEN");
 
   if (parsed.kind === "comanda-number") {

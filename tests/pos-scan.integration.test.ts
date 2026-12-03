@@ -89,6 +89,39 @@ suite("leitura no caixa e vínculo de código de barras", () => {
     await expect(inA(() => resolveScan("CMD0007", { canViewComandas: false }))).rejects.toThrow(/permissão para ver comandas/);
   });
 
+  it("lê o cartão só com o número em quatro dígitos (0010, 0100); sem comanda com esse número, segue como produto", async () => {
+    await inA(() => comandas.createComandas({ from: 10, to: 11 }, userId));
+    await inA(() => comandas.createComandas({ from: 100, to: 101 }, userId));
+    for (const [typed, number] of [["0010", 10], ["0011", 11], ["0100", 100], ["0101", 101]] as const) {
+      expect(await read(typed), typed).toMatchObject({ type: "comanda", comanda: { number, session: null } });
+    }
+
+    // comanda aberta: mostra a conta, igual ao CMD0010
+    const beer = await create(lojaA, "CERVEJA", null, 20);
+    const ten = (await pool.query<{ id: string }>("SELECT id FROM comandas WHERE number=10 AND store_id=$1", [lojaA])).rows[0].id;
+    const { sessionId } = await inA(() => comandas.openComandaSession({ comandaId: ten, provisionalName: "Maria" }, userId));
+    await inA(() => comandas.addCounterOrder(sessionId, [{ productId: beer, quantity: 2 }], userId));
+    const expected = { type: "comanda", comanda: { number: 10, session: { id: sessionId, playerName: "Maria", totalCents: 1000 } } };
+    expect(await read("0010")).toMatchObject(expected);
+    expect(await read("CMD0010")).toMatchObject(expected);
+
+    // sem comanda com o número e sem produto: diz o que procurou, sem erro
+    expect(await read("0020")).toEqual({ type: "not-found", message: expect.stringContaining("comanda 20") });
+    // a comanda é da loja: na outra loja o cartão 0010 não existe
+    expect(await inB(() => resolveScan("0010", { canViewComandas: true }))).toMatchObject({ type: "not-found" });
+    // sem permissão de ver comandas não dá erro (pode ser produto), só não mostra a comanda
+    expect(await inA(() => resolveScan("0010", { canViewComandas: false }))).toMatchObject({ type: "not-found", message: expect.stringContaining("0010") });
+
+    // código curto de produto continua achando o produto quando não há comanda com esse número...
+    const sku = await create(lojaA, "1234", null, 4);
+    const short = await create(lojaA, "CURTO", "0500", 4);
+    expect(await read("1234")).toMatchObject({ type: "product", product: { id: sku } });
+    expect(await read("0500")).toMatchObject({ type: "product", product: { id: short } });
+    // ...e a comanda vale primeiro quando existe (o inverso lançaria um produto na venda sem ninguém notar)
+    await inA(() => comandas.createComandas({ from: 500, to: 500 }, userId));
+    expect(await read("0500")).toMatchObject({ type: "comanda", comanda: { number: 500 } });
+  });
+
   it("vincula, troca e desvincula o código, guardando a auditoria", async () => {
     const id = await create(lojaA, "SEM-CODIGO");
     expect(await inA(() => catalog.setProductBarcode(id, " 7 894900 011517 ", userId))).toMatchObject({ barcode: "7894900011517" });

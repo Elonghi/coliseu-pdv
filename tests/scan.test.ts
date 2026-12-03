@@ -28,6 +28,15 @@ describe("leitura da pistola", () => {
     expect(parseScan("CMDX12")?.kind).toBe("code");
   });
 
+  it("reconhece o número da comanda em quatro dígitos, com zeros à frente", () => {
+    for (const [typed, number] of [["0010", 10], ["0100", 100], ["0011", 11], ["0101", 101], ["0020", 20], ["0001", 1], ["9999", 9999]] as const) {
+      expect(parseScan(typed), typed).toEqual({ kind: "comanda-digits", number, code: typed });
+    }
+    expect(parseScan(" 0010 ")).toEqual({ kind: "comanda-digits", number: 10, code: "0010" });
+    // com outro tamanho segue como código (um SKU digitado, um EAN): só os quatro dígitos são o cartão
+    for (const other of ["0000", "10", "010", "00010", "12345", "7894900011517", "00A1"]) expect(parseScan(other)?.kind, other).toBe("code");
+  });
+
   it("reconhece o link do QR mesmo com o teclado trocando os sinais e com Caps Lock", () => {
     for (const token of tokens) {
       const link = `https://pdv.exemplo.com.br/pedidos/${token}`;
@@ -46,6 +55,9 @@ describe("leitura da pistola", () => {
     expect(normalizeBarcode(null)).toBeNull();
     expect(barcodeProblem("7894900011517")).toBeNull();
     expect(barcodeProblem("CMD0001")).toMatch(/comanda/);
+    // quatro dígitos também pode ser um código curto de produto: continua permitido vincular
+    expect(barcodeProblem("0010")).toBeNull();
+    expect(barcodeProblem("1234")).toBeNull();
     expect(barcodeProblem(`https://x/pedidos/${tokens[0]}`)).toMatch(/comanda/);
     expect(barcodeProblem("9".repeat(65))).toMatch(/64/);
     expect(looksLikeBarcode("7894900011517")).toBe(true);
