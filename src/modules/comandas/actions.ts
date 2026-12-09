@@ -2,6 +2,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { ActionState } from "@/modules/admin/actions";
+import { resolveTypedProduct } from "./product-pick";
 import { permissions } from "@/modules/auth/permissions";
 import { requirePermission, requireUser } from "@/modules/auth/session";
 import {
@@ -76,7 +77,9 @@ export async function openSessionAction(_: ActionState, form: FormData): Promise
 export async function addCounterOrderAction(_: ActionState, form: FormData): Promise<ActionState> {
   try {
     const user = await operator();
-    await addCounterOrder(text(form, "sessionId"), [{ productId: text(form, "productId"), quantity: Number(text(form, "quantity") || 1) }], user.id, text(form, "note"));
+    // Quem lê o código com a pistola e aperta Enter não clica no produto da lista: o servidor acha pelo texto (ver product-pick.ts).
+    const productId = text(form, "productId") || await resolveTypedProduct(text(form, "query"));
+    await addCounterOrder(text(form, "sessionId"), [{ productId, quantity: Number(text(form, "quantity") || 1) }], user.id, text(form, "note"));
     refresh();
     return { ok: "Item lançado na comanda." };
   } catch (error) { return { error: message(error) }; }

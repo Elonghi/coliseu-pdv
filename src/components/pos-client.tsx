@@ -140,8 +140,13 @@ export function PosClient({methods,userName,isAdmin,comanda:initialComanda,coman
       if(result.type==="comanda"){
         if(result.comanda.session){
           // No caixa normal, os produtos lidos em seguida entram nesta comanda. Na tela que cobra uma comanda só se mostra a conta.
-          if(!comanda){const next={comanda:{...result.comanda,session:result.comanda.session},items:result.comanda.session.items,last:null};activeRef.current=next;setActive(next)}
-          setViewing(result.comanda);setNotice(null)
+          if(!comanda){
+            // No caixa normal a conta já aparece na lista de itens: não abre janela. "Ver conta" no aviso abre os detalhes, se precisar.
+            const session=result.comanda.session;
+            const next={comanda:{...result.comanda,session},items:session.items,last:null};activeRef.current=next;setActive(next);setViewing(null);
+            const units=session.items.reduce((sum,item)=>sum+item.quantity,0);
+            say("ok",`Comanda ${result.comanda.number} (${session.playerName}): ${units} ${units===1?"item":"itens"}, ${formatMoney(session.totalCents)}. Leia os produtos para lançar na conta dela.`);
+          }else{setViewing(result.comanda);setNotice(null)}
         }
         else{setViewing(null);say("warn",result.comanda.active?`A comanda ${result.comanda.number} está livre: não há conta aberta.`:`A comanda ${result.comanda.number} está desativada.`)}
         return;

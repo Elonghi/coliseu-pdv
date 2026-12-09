@@ -467,3 +467,52 @@ export async function listComandaEvents(filters: { type?: string; outcome?: stri
 }
 
 export type { RequestInfo };
+
+/* ------------------------------------------------------------------ histórico dos atendimentos */
+
+export type HistoryFilters = { q?: string; comandaId?: string; status?: "OPEN" | "CLOSED" | "CANCELED"; from?: string; to?: string };
+export type HistoryRow = {
+  id: string; comanda_id: string; number: number; status: "OPEN" | "CLOSED" | "CANCELED"; opened_at: Date; closed_at: Date | null; sale_id: number | null; cancel_reason: string | null;
+  player_name: string; provisional: boolean; opened_by_name: string; closed_by_name: string | null; total_cents: number; units: number; total_count: number;
+};
+export type HistoryItem = { session_id: string; product_name: string; quantity: number; unit_price_cents: number };
+
+/** Total da conta de um atendimento: os itens que não foram cancelados. */
+const SESSION_TOTAL = `LEFT JOIN LATERAL (SELECT sum(i.unit_price_cents::bigint*i.quantity) total,sum(i.quantity) units FROM comanda_order_items i JOIN comanda_orders o ON o.id=i.order_id
+  WHERE o.session_id=s.id AND i.canceled_at IS NULL) t ON true`;
+
+function historyWhere(filters: HistoryFilters) {
+  const values: unknown[] = [];
+  const where: string[] = [];
+  const add = (sql: string, value: unknown) => { values.push(value); where.push(sql.replace("?", `$${values.length}`)); };
+  if (filters.q?.trim()) add("p.name ILIKE ?", `%${filters.q.trim().replace(/[\\%_]/g, "\\$&")}%`);
+  if (filters.comandaId) add("s.comanda_id=?::uuid", filters.comandaId);
+  if (filters.status) add("s.status=?", filters.status);
+  // O dia vale no horário da loja, não em UTC: um atendimento das 22h de segunda não pode cair na terça.
+  if (filters.from) add("(s.opened_at AT TIME ZONE 'America/Sao_Paulo')::date >= ?::date", filters.from);
+  if (filters.to) add("(s.opened_at AT TIME ZONE 'America/Sao_Paulo')::date <= ?::date", filters.to);
+  return { values, sql: where.length ? `WHERE ${where.join(" AND ")}` : "" };
+}
+
+/** Os atendimentos de comanda da loja ativa, do mais recente para o mais antigo (abertos, cobrados e cancelados). */
+export async function listComandaHistory(filters: HistoryFilters, page: number, perPage: number) {
+  const { values, sql } = historyWhere(filters);
+  const rows = (await pool.query<HistoryRow>(`SELECT s.id,s.comanda_id,c.number,s.status,s.opened_at,s.closed_at,s.sale_id,s.cancel_reason,p.name player_name,p.provisional,
+      uo.name opened_by_name,uc.name closed_by_name,COALESCE(t.total,0)::int total_cents,COALESCE(t.units,0)::int units,count(*) OVER()::int total_count
+    FROM comanda_sessions s JOIN comandas c ON c.id=s.comanda_id JOIN players p ON p.id=s.player_id JOIN users uo ON uo.id=s.opened_by_id LEFT JOIN users uc ON uc.id=s.closed_by_id ${SESSION_TOTAL}
+    ${sql} ORDER BY s.opened_at DESC,s.id LIMIT $${values.length + 1} OFFSET $${values.length + 2}`, [...values, perPage, (page - 1) * perPage])).rows;
+  const items = rows.length ? (await pool.query<HistoryItem>(`SELECT o.session_id,i.product_name,sum(i.quantity)::int quantity,i.unit_price_cents FROM comanda_order_items i JOIN comanda_orders o ON o.id=i.order_id
+    WHERE o.session_id=ANY($1::uuid[]) AND i.canceled_at IS NULL GROUP BY o.session_id,i.product_name,i.unit_price_cents ORDER BY i.product_name`, [rows.map((row) => row.id)])).rows : [];
+  return { rows, items };
+}
+
+/** Resumo do que o filtro seleciona (não só da página). O valor cobrado é a soma das contas dos atendimentos cobrados. */
+export async function comandaHistoryStats(filters: HistoryFilters) {
+  const { values, sql } = historyWhere(filters);
+  const row = (await pool.query<{ total: number; open: number; closed: number; canceled: number; closed_cents: number }>(`SELECT count(*)::int total,
+      count(*) FILTER (WHERE s.status='OPEN')::int open,count(*) FILTER (WHERE s.status='CLOSED')::int closed,count(*) FILTER (WHERE s.status='CANCELED')::int canceled,
+      COALESCE(sum(t.total) FILTER (WHERE s.status='CLOSED'),0)::float8 closed_cents
+    FROM comanda_sessions s JOIN players p ON p.id=s.player_id ${SESSION_TOTAL} ${sql}`, values)).rows[0];
+  return { total: row.total, open: row.open, closed: row.closed, canceled: row.canceled, closedCents: row.closed_cents };
+}
+

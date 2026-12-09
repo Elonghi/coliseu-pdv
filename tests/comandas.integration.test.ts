@@ -29,6 +29,7 @@ suite("comandas: pedidos pelo celular, conta no PDV, auditoria e isolamento entr
   let tokens: typeof import("@/modules/comandas/token");
   let limits: typeof import("@/modules/comandas/rate-limit");
   let sales: typeof import("@/modules/sales/service");
+  let pick: typeof import("@/modules/comandas/product-pick");
 
   // lojista A (duas lojas) e lojista B (uma loja)
   let accountA: string; let storeA1: string; let storeA2: string; let accountB: string; let storeB1: string;
@@ -78,6 +79,7 @@ suite("comandas: pedidos pelo celular, conta no PDV, auditoria e isolamento entr
     tokens = await import("@/modules/comandas/token");
     limits = await import("@/modules/comandas/rate-limit");
     sales = await import("@/modules/sales/service");
+    pick = await import("@/modules/comandas/product-pick");
   }, 120_000);
   afterAll(async () => {
     await pool?.end();
@@ -531,6 +533,83 @@ suite("comandas: pedidos pelo celular, conta no PDV, auditoria e isolamento entr
     expect((await inA(() => svc.addScannedItem(sessionId, beer, adminA))).quantity).toBe(100);
     expect((await owner.query("SELECT quantity FROM comanda_order_items WHERE product_id=$1 ORDER BY quantity DESC", [beer])).rows).toEqual([{ quantity: 99 }, { quantity: 1 }]);
     expect(await count("SELECT 1 FROM comanda_orders WHERE session_id=$1", [sessionId])).toBe(1);
+  });
+
+  /* ------------------------------------------------------------------ histórico dos atendimentos */
+
+  it("o histórico lista os atendimentos da loja com total, itens e situação, filtra, pagina e não mistura lojistas", async () => {
+    // 1 cobrado (vira venda), 1 cancelado, 1 aberto com um item cancelado no meio
+    const charged = await openFor(comanda1, "Maria Cobrada");
+    await inA(() => svc.addCounterOrder(charged.sessionId, [{ productId: beer, quantity: 2 }, { productId: card, quantity: 1 }], adminA));
+    const sale = await inA(() => sales.createSale({ items: [{ productId: beer, quantity: 2, discountBasisPoints: 0 }, { productId: card, quantity: 1, discountBasisPoints: 0 }], payments: [{ methodCode: "PIX", amountAppliedCents: 7000 }], comandaSessionId: charged.sessionId }, adminA));
+    const canceled = await openFor(comanda2, "Pedro Desistiu");
+    await inA(() => svc.cancelComandaSession(canceled.sessionId, "cliente foi embora", adminA));
+    const comanda3 = (await one<{ id: string }>("SELECT id FROM comandas WHERE store_id=$1 AND number=3", [storeA1])).id;
+    const open = await openFor(comanda3, "Ana Aberta");
+    await inA(() => svc.addScannedItem(open.sessionId, beer, adminA));
+    await inA(() => svc.addScannedItem(open.sessionId, card, adminA));
+    const cardItem = (await one<{ id: string }>("SELECT i.id FROM comanda_order_items i JOIN comanda_orders o ON o.id=i.order_id WHERE o.session_id=$1 AND i.product_id=$2", [open.sessionId, card])).id;
+    await inA(() => svc.cancelOrderItem(cardItem, "pedido errado", adminA));
+
+    const all = await inA(() => svc.listComandaHistory({}, 1, 40));
+    // do mais recente para o mais antigo
+    expect(all.rows.map((row) => [row.number, row.status, row.player_name])).toEqual([[3, "OPEN", "Ana Aberta"], [2, "CANCELED", "Pedro Desistiu"], [1, "CLOSED", "Maria Cobrada"]]);
+    expect(all.rows[0]).toMatchObject({ total_cents: 1000, units: 1, provisional: true, opened_by_name: "Admin A", total_count: 3 }); // o item cancelado não conta
+    expect(all.rows[1]).toMatchObject({ total_cents: 0, units: 0, cancel_reason: "cliente foi embora" });
+    expect(all.rows[2]).toMatchObject({ total_cents: 7000, units: 3, sale_id: sale.id, closed_by_name: "Admin A" });
+    expect(all.rows[2].closed_at).not.toBeNull();
+    const linesOf = (sessionId: string) => all.items.filter((item) => item.session_id === sessionId).map((item) => [item.quantity, item.product_name, item.unit_price_cents]);
+    expect(linesOf(charged.sessionId)).toEqual([[1, "Carta avulsa", 5000], [2, "Cerveja long neck", 1000]]);
+    expect(linesOf(open.sessionId)).toEqual([[1, "Cerveja long neck", 1000]]);
+    expect(linesOf(canceled.sessionId)).toEqual([]);
+
+    // resumo do filtro (valor cobrado = contas cobradas)
+    expect(await inA(() => svc.comandaHistoryStats({}))).toEqual({ total: 3, open: 1, closed: 1, canceled: 1, closedCents: 7000 });
+
+    // filtros
+    const numbers = async (filters: Parameters<typeof svc.listComandaHistory>[0]) => (await inA(() => svc.listComandaHistory(filters, 1, 40))).rows.map((row) => row.number);
+    expect(await numbers({ status: "CLOSED" })).toEqual([1]);
+    expect(await numbers({ status: "CANCELED" })).toEqual([2]);
+    expect(await numbers({ q: "ped" })).toEqual([2]);
+    expect(await numbers({ q: "%" })).toEqual([]); // % é texto, não curinga
+    expect(await numbers({ comandaId: comanda1 })).toEqual([1]);
+    const day = (offset: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date(Date.now() + offset * 86_400_000));
+    expect(await numbers({ from: day(0), to: day(0) })).toEqual([3, 2, 1]);
+    expect(await numbers({ from: day(1) })).toEqual([]);
+    expect(await numbers({ to: day(-1) })).toEqual([]);
+    // o resumo acompanha o filtro
+    expect(await inA(() => svc.comandaHistoryStats({ q: "maria" }))).toEqual({ total: 1, open: 0, closed: 1, canceled: 0, closedCents: 7000 });
+
+    // páginas: o total é o do filtro, não o da página
+    const second = await inA(() => svc.listComandaHistory({}, 2, 2));
+    expect(second.rows.map((row) => row.number)).toEqual([1]);
+    expect(second.rows[0].total_count).toBe(3);
+
+    // outro lojista não vê nada
+    expect((await inB(() => svc.listComandaHistory({}, 1, 40))).rows).toEqual([]);
+    expect(await inB(() => svc.comandaHistoryStats({}))).toEqual({ total: 0, open: 0, closed: 0, canceled: 0, closedCents: 0 });
+  });
+
+  /* ------------------------------------------------------------------ lançar item pelo texto (Enter, sem clicar no produto) */
+
+  it("a tela de lançar item acha o produto pelo texto: código, SKU ou nome que só um produto tem", async () => {
+    await owner.query("UPDATE products SET barcode='7891000100103' WHERE id=$1", [beer]);
+    const resolve = (text: string) => inA(() => pick.resolveTypedProduct(text));
+    expect(await resolve("7891000100103")).toBe(beer);
+    expect(await resolve(" 07891000100103 ")).toBe(beer); // forma equivalente do código (GTIN-14)
+    expect(await resolve("cerv-1")).toBe(beer); // SKU, sem diferenciar maiúsculas
+    expect(await resolve("long neck")).toBe(beer); // nome que só ele tem
+    expect(await resolve("carta")).toBe(card);
+
+    expect(await failure(resolve("e"))).toMatchObject({ code: "AMBIGUOUS", message: expect.stringContaining("Escolha na lista") });
+    expect(await failure(resolve("zzzz"))).toMatchObject({ code: "NOT_FOUND" });
+    expect(await failure(resolve("   "))).toMatchObject({ code: "PRODUCT_REQUIRED" });
+    expect(await failure(resolve("%"))).toMatchObject({ code: "NOT_FOUND" }); // % é texto, não curinga
+    expect(await failure(resolve("lojista B"))).toMatchObject({ code: "NOT_FOUND" }); // produto de outro lojista
+
+    await owner.query("UPDATE products SET active=false WHERE id=$1", [card]);
+    expect(await failure(resolve("CARTA-1"))).toMatchObject({ code: "PRODUCT_UNAVAILABLE", message: expect.stringContaining("inativo") });
+    expect(await failure(resolve("carta"))).toMatchObject({ code: "NOT_FOUND" }); // por nome, só produto ativo
   });
 
   /* ------------------------------------------------------------------ rotas públicas */

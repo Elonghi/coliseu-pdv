@@ -1,4 +1,4 @@
-const fields: Record<string, string> = { name: "Nome", document: "CNPJ", email: "E-mail", phone: "Telefone", notes: "Observações", reason: "Motivo", quantity: "Quantidade", amount: "Valor", sku: "SKU", barcode: "Código de barras", password: "Senha" };
+const fields: Record<string, string> = { name: "Nome", productId: "Produto", document: "CNPJ", email: "E-mail", phone: "Telefone", notes: "Observações", reason: "Motivo", quantity: "Quantidade", amount: "Valor", sku: "SKU", barcode: "Código de barras", password: "Senha" };
 
 type Issue = { code?: string; path?: (string | number)[]; message?: string; format?: string };
 const isDefaultEnglish = (message?: string) => !message || /^(Invalid|Too (small|big)|Required|Expected|Unrecognized)/.test(message);

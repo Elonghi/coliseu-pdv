@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Ban } from "lucide-react";
 import { ActionForm } from "@/components/action-form";
@@ -7,7 +8,7 @@ import { pool } from "@/db";
 import { formatDateTime, formatDueDate } from "@/lib/format";
 import { formatMoney, saleNumber } from "@/lib/money";
 import { cancelSaleAction } from "@/modules/admin/actions";
-import { permissions } from "@/modules/auth/permissions";
+import { hasPermission, permissions } from "@/modules/auth/permissions";
 import { requirePermission } from "@/modules/auth/session";
 
 export const dynamic = "force-dynamic";
@@ -25,12 +26,17 @@ export default async function SaleDetailPage({ params }: { params: Promise<{ id:
     pool.query("SELECT p.*,pm.name method,pl.name player_name FROM payments p JOIN payment_methods pm ON pm.code=p.method_code LEFT JOIN players pl ON pl.id=p.player_id WHERE p.sale_id=$1 ORDER BY pm.sort_order", [id]),
   ]);
   const canceled = current.status === "CANCELED";
+  // Venda que cobrou uma comanda: diz de qual (o histórico da comanda leva de volta a esta venda).
+  const comanda = current.comanda_session_id
+    ? (await pool.query<{ id: string; number: number }>("SELECT c.id,c.number FROM comanda_sessions s JOIN comandas c ON c.id=s.comanda_id WHERE s.id=$1", [current.comanda_session_id])).rows[0]
+    : undefined;
 
   return <div className="section-gap">
     <PageHeader
       back={{ href: "/admin/sales", label: "Vendas" }}
       eyebrow={`${formatDateTime(current.created_at)} · ${current.operator}`}
       title={saleNumber(current.id)}
+      description={comanda ? <>Cobrança da {hasPermission(user, permissions.CASH_MANAGE) ? <Link className="link-row" href={`/admin/comandas/historico?comanda=${comanda.id}`}>comanda {comanda.number}</Link> : `comanda ${comanda.number}`}.</> : undefined}
       actions={<>
         <Badge tone={canceled ? "danger" : "ok"} dot>{canceled ? "Cancelada" : "Confirmada"}</Badge>
         {!canceled && user.role === "ADMIN" && <Modal trigger={<><Ban size={15}/>Cancelar venda</>} triggerClassName="btn btn-danger" size="sm" title="Cancelar venda" description={`${saleNumber(current.id)}: os itens voltam ao estoque e créditos de jogadores são estornados. Esta ação não pode ser desfeita.`}>

@@ -701,3 +701,8 @@ body:has(dialog[open]) { overflow: hidden; }
 .fis-item-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .3rem .6rem; }
 .fis-item-meta { color: var(--muted); font-size: .8rem; }
 .fis-hit-link { justify-self: start; font-weight: 700; font-size: .85rem; }
+
+/* Histórico de comandas: itens de cada atendimento, que abrem na própria linha. */
+.table-wrap details summary { cursor: pointer; font-weight: 700; color: var(--ink-soft); }
+.history-items { margin: .4rem 0 0; padding: 0; list-style: none; display: grid; gap: .25rem; min-width: 12rem; }
+.history-items li { display: flex; justify-content: space-between; gap: 1rem; font-size: .85rem; }
