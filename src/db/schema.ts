@@ -244,6 +244,8 @@ export const saleItems = pgTable("sale_items", {
   productName: varchar("product_name", { length: 180 }).notNull(), sku: varchar("sku", { length: 60 }).notNull(), unitCode: varchar("unit_code", { length: 12 }).notNull(),
   quantity: integer("quantity").notNull(), unitPriceCents: integer("unit_price_cents").notNull(), unitCostCents: integer("unit_cost_cents").notNull(),
   discountBps: integer("discount_bps").notNull(), grossCents: integer("gross_cents").notNull(), discountCents: integer("discount_cents").notNull(), totalCents: integer("total_cents").notNull(),
+  /** O operador passou do desconto máximo do produto e confirmou ("forçou"); cada caso também vai para a auditoria (SALE_DISCOUNT_FORCED). */
+  discountForced: boolean("discount_forced").default(false).notNull(),
 }, (t) => [index("sale_items_store_idx").on(t.storeId), check("sale_items_quantity_positive", sql`${t.quantity} > 0`), index("sale_items_sale_idx").on(t.saleId), index("sale_items_product_idx").on(t.productId)]);
 
 export const paymentMethods = pgTable("payment_methods", {
@@ -519,8 +521,15 @@ export const fiscalInvoices = pgTable("fiscal_invoices", {
   protocol: varchar("protocol", { length: 30 }),
   manifestationStatus: varchar("manifestation_status", { length: 40 }),
   xmlVersion: varchar("xml_version", { length: 10 }),
+  /* Duplicatas da nota no contas a pagar só entram depois que alguém confirma o lançamento (há fornecedores que mandam duas notas, a de venda e a
+   * de transporte, e as duas trazem duplicatas). NONE = nada a lançar; PENDING = tem duplicatas e espera a confirmação; LAUNCHED = já está no
+   * contas a pagar; DISMISSED = alguém decidiu não lançar. */
+  payableStatus: varchar("payable_status", { length: 10 }).default("NONE").notNull(),
+  payableDecidedAt: timestamp("payable_decided_at", { withTimezone: true }),
+  payableDecidedById: uuid("payable_decided_by_id").references(() => users.id, { onDelete: "restrict" }),
+  payableDecisionNote: text("payable_decision_note"),
   ...timestamps,
-}, (t) => [index("fiscal_invoices_store_idx").on(t.storeId), 
+}, (t) => [index("fiscal_invoices_store_idx").on(t.storeId), check("fiscal_invoices_payable_status_valid", sql`${t.payableStatus} IN ('NONE', 'PENDING', 'LAUNCHED', 'DISMISSED')`), index("fiscal_invoices_payable_status_idx").on(t.payableStatus), 
   uniqueIndex("fiscal_invoices_state_access_key_uidx").on(t.syncStateId, t.accessKey),
   index("fiscal_invoices_issue_idx").on(t.issueAt),
   index("fiscal_invoices_issuer_idx").on(t.issuerCnpjCpf),
@@ -804,3 +813,12 @@ export const prizeAwardItems = pgTable("prize_award_items", {
   check("prize_award_items_cost_valid", sql`${t.unitCostCents} >= 0`),
 ]);
 
+
+/* O que o administrador da loja escolheu esconder no menu lateral (os endereços das telas). Só esconde o atalho: o acesso continua
+ * valendo pelas permissões de cada usuário. Sem linha = menu completo. */
+export const storeMenuSettings = pgTable("store_menu_settings", {
+  storeId: uuid("store_id").primaryKey().default(sql`app_current_store()`).references(() => stores.id, { onDelete: "restrict" }),
+  hiddenItems: text("hidden_items").array().notNull().default(sql`'{}'::text[]`),
+  updatedById: uuid("updated_by_id").references(() => users.id, { onDelete: "set null" }),
+  ...timestamps,
+});

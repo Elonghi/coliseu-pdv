@@ -1,7 +1,7 @@
 import { pool } from "@/db";
 import { lockProducts, lockStock, requireActiveStore, setStock, enterStore } from "@/modules/stock/ledger";
 import { AppError } from "@/lib/errors";
-import { calculateDiscount, saleNumber } from "@/lib/money";
+import { calculateDiscount, formatMoney, saleNumber } from "@/lib/money";
 import { checkoutSchema, type CheckoutInput } from "./schemas";
 import { applyPlayerCreditMovement } from "@/modules/players/service";
 import { closeSessionWithSale, lockSessionForSale } from "@/modules/comandas/service";
@@ -27,10 +27,16 @@ export async function createSale(input: CheckoutInput, operatorId: string) {
       const product = byId.get(item.productId)!;
       if (!product.active) throw new AppError(`${product.name} está inativo.`, 409, "PRODUCT_INACTIVE");
       if (product.stock_quantity < item.quantity) throw new AppError(`Estoque insuficiente para ${product.name}. Disponível: ${product.stock_quantity}.`, 409, "INSUFFICIENT_STOCK");
-      if (item.discountBasisPoints > product.max_discount_bps) throw new AppError(`Desconto de ${product.name} supera o máximo permitido.`, 422, "DISCOUNT_LIMIT");
       const grossCents = product.sale_price_cents * item.quantity;
-      const discountCents = calculateDiscount(grossCents, item.discountBasisPoints);
-      return { ...item, product, grossCents, discountCents, totalCents: grossCents - discountCents };
+      // Desconto em dinheiro ou em porcentagem. O que passa do limite cadastrado no produto só vale se o operador "forçar" (fica registrado na auditoria).
+      const byCash = item.discountCents !== undefined;
+      if (byCash && item.discountCents! > grossCents) throw new AppError(`O desconto de ${product.name} (${formatMoney(item.discountCents!)}) é maior que o valor do item (${formatMoney(grossCents)}).`, 422, "DISCOUNT_TOO_HIGH");
+      const discountBps = byCash ? (grossCents ? Math.min(10_000, Math.round((item.discountCents! * 10_000) / grossCents)) : 0) : item.discountBasisPoints ?? 0;
+      const discountCents = byCash ? item.discountCents! : calculateDiscount(grossCents, discountBps);
+      const allowedCents = calculateDiscount(grossCents, product.max_discount_bps);
+      const forced = byCash ? discountCents > allowedCents : discountBps > product.max_discount_bps;
+      if (forced && !item.forceDiscount) throw new AppError(`Desconto de ${product.name} supera o máximo permitido (${(product.max_discount_bps / 100).toLocaleString("pt-BR")}%). Confirme o desconto forçado para continuar.`, 422, "DISCOUNT_LIMIT");
+      return { ...item, product, grossCents, discountBps, discountCents, allowedCents, forced, byCash, totalCents: grossCents - discountCents };
     });
     const subtotalCents = calculated.reduce((sum, i) => sum + i.grossCents, 0);
     const discountCents = calculated.reduce((sum, i) => sum + i.discountCents, 0);
@@ -56,7 +62,16 @@ export async function createSale(input: CheckoutInput, operatorId: string) {
     const sale = saleResult.rows[0];
     for (const item of calculated) {
       const p = item.product;
-      await client.query(`INSERT INTO sale_items (sale_id,product_id,product_name,sku,unit_code,quantity,unit_price_cents,unit_cost_cents,discount_bps,gross_cents,discount_cents,total_cents) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [sale.id, p.id, p.name, p.sku, p.unit_code, item.quantity, p.sale_price_cents, p.cost_cents, item.discountBasisPoints, item.grossCents, item.discountCents, item.totalCents]);
+      // A coluna discount_forced só entra quando há desconto forçado: a venda comum segue gravando igual ao que era, mesmo que o código novo suba antes da migration 0023.
+      const itemValues = [sale.id, p.id, p.name, p.sku, p.unit_code, item.quantity, p.sale_price_cents, p.cost_cents, item.discountBps, item.grossCents, item.discountCents, item.totalCents];
+      if (item.forced) await client.query(`INSERT INTO sale_items (sale_id,product_id,product_name,sku,unit_code,quantity,unit_price_cents,unit_cost_cents,discount_bps,gross_cents,discount_cents,total_cents,discount_forced) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,true)`, itemValues);
+      else await client.query(`INSERT INTO sale_items (sale_id,product_id,product_name,sku,unit_code,quantity,unit_price_cents,unit_cost_cents,discount_bps,gross_cents,discount_cents,total_cents) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, itemValues);
+      if (item.forced) {
+        await client.query("INSERT INTO audit_logs (user_id,action,entity_type,entity_id,after) VALUES ($1,'SALE_DISCOUNT_FORCED','sale',$2,$3)", [operatorId, String(sale.id), JSON.stringify({
+          productId: p.id, productName: p.name, sku: p.sku, quantity: item.quantity, grossCents: item.grossCents, discountCents: item.discountCents, discountBps: item.discountBps,
+          maxDiscountBps: p.max_discount_bps, allowedDiscountCents: item.allowedCents, informedBy: item.byCash ? "CASH" : "PERCENT",
+        })]);
+      }
       const next = p.stock_quantity - item.quantity;
       await setStock(client, p.id, next);
       await client.query("INSERT INTO stock_movements (product_id,type,quantity_delta,previous_quantity,new_quantity,sale_id,user_id,notes) VALUES ($1,'SALE',$2,$3,$4,$5,$6,$7)", [p.id, -item.quantity, p.stock_quantity, next, sale.id, operatorId, `Venda ${saleNumber(sale.id)}`]);

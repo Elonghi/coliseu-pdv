@@ -7,6 +7,7 @@ import { createCashRegister, openCashSession } from "@/modules/cash/service";
 import { permissions } from "@/modules/auth/permissions";
 import { settleFinancialInstallment } from "@/modules/finance/service";
 import { importFiscalXmlBatch } from "@/modules/fiscal/service";
+import { confirmFiscalLaunch } from "@/modules/fiscal/launch";
 import { receiveFiscalInvoiceItems, receiveFiscalInvoiceStock } from "@/modules/fiscal/stock";
 import { adjustPlayerCredit, createPlayer } from "@/modules/players/service";
 import { addPurchaseItem, createPurchaseOrder, createSupplier, sendPurchaseOrder } from "@/modules/purchases/service";
@@ -152,6 +153,7 @@ export async function createDemoAccount(input: DemoInput, actorId: string, optio
           counts.invoices += 1;
           counts.payables += plan.due.length;
           const invoiceId = (await pool.query<{ id: string }>("SELECT id FROM fiscal_invoices WHERE access_key=$1", [nfe.key])).rows[0].id;
+          await confirmFiscalLaunch(invoiceId, { id: titular, name: "Titular da Demonstração" });
           if (plan.key === "A") {
             await receiveFiscalInvoiceStock(invoiceId, titular);
             for (const item of items) available.set(item.sku, (available.get(item.sku) ?? 0) + item.quantity);

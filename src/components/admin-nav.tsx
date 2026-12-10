@@ -7,12 +7,14 @@ import { ChevronDown, ChevronLeft, ChevronRight, LogOut, PanelLeftClose, Server,
 import { logoutAction } from "@/modules/auth/actions";
 import type { Permission } from "@/modules/auth/permissions";
 import type { SessionUser } from "@/modules/auth/session";
-import { adminNavigationGroups as groups, adminOnlyHrefs } from "@/components/admin-navigation";
+import { adminNavigationGroups as groups, adminOnlyHrefs, lockedHrefs } from "@/components/admin-navigation";
 import { InstallAppButton } from "@/components/pwa";
 import { StoreSwitcher } from "@/components/store-switcher";
 
-export function AdminNav({ user, collapsed, mobileOpen, onToggle, onClose }: {
+export function AdminNav({ user, hiddenHrefs = [], collapsed, mobileOpen, onToggle, onClose }: {
   user: SessionUser;
+  /** Atalhos que o administrador da loja escondeu (ver /admin/menu). Escondem só o atalho; o acesso segue as permissões. */
+  hiddenHrefs?: string[];
   collapsed: boolean;
   mobileOpen: boolean;
   onToggle: () => void;
@@ -21,7 +23,8 @@ export function AdminNav({ user, collapsed, mobileOpen, onToggle, onClose }: {
   const pathname = usePathname();
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
   const groupStorageKey = `coliseu:admin-menu-groups:${user.id}`;
-  const allowed = (permission: Permission | null, href = "") => (user.role === "ADMIN" || !adminOnlyHrefs.has(href)) && (user.role === "ADMIN" || !permission || user.permissions.includes(permission));
+  const hidden = new Set(hiddenHrefs);
+  const allowed = (permission: Permission | null, href = "") => (lockedHrefs.has(href) || !hidden.has(href)) && (user.role === "ADMIN" || !adminOnlyHrefs.has(href)) && (user.role === "ADMIN" || !permission || user.permissions.includes(permission));
   const matchingHrefs: string[] = [];
   for (const group of groups) for (const [href, , , permission] of group.links) {
     if (allowed(permission, href) && (pathname === href || pathname.startsWith(`${href}/`))) matchingHrefs.push(href);

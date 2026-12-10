@@ -16,6 +16,7 @@ suite("script que reabre as notas para entrada de estoque", () => {
   let pool: typeof import("@/db").pool;
   let importFiscalXmlBatch: typeof import("@/modules/fiscal/service").importFiscalXmlBatch;
   let receiveFiscalInvoiceStock: typeof import("@/modules/fiscal/stock").receiveFiscalInvoiceStock;
+  let confirmFiscalLaunch: typeof import("@/modules/fiscal/launch").confirmFiscalLaunch;
   let settleFinancialInstallment: typeof import("@/modules/finance/service").settleFinancialInstallment;
   let createSale: typeof import("@/modules/sales/service").createSale;
   let adminId: string;
@@ -34,6 +35,7 @@ suite("script que reabre as notas para entrada de estoque", () => {
     ({ pool } = await import("@/db"));
     ({ importFiscalXmlBatch } = await import("@/modules/fiscal/service"));
     ({ receiveFiscalInvoiceStock } = await import("@/modules/fiscal/stock"));
+    ({ confirmFiscalLaunch } = await import("@/modules/fiscal/launch"));
     ({ settleFinancialInstallment } = await import("@/modules/finance/service"));
     ({ createSale } = await import("@/modules/sales/service"));
   });
@@ -49,6 +51,7 @@ suite("script que reabre as notas para entrada de estoque", () => {
     // Operação "suja": nota com entrada, baixa de duplicata, venda, caixa, jogador com saldo, compra e inventário.
     await importFiscalXmlBatch([{ name: "nota-123.xml", xml: fullXml }], undefined, config);
     const invoiceId = (await pool.query<{ id: string }>("SELECT id FROM fiscal_invoices LIMIT 1")).rows[0].id;
+    await confirmFiscalLaunch(invoiceId, { id: adminId, name: "Admin" });
     await receiveFiscalInvoiceStock(invoiceId, adminId);
     await pool.query("UPDATE products SET active=true");
     storage = await mkdtemp(path.join(tmpdir(), "reset-storage-"));

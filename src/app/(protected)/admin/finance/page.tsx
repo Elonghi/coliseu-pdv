@@ -10,7 +10,7 @@ import { formatDate, formatDueDate } from "@/lib/format";
 import { formatMoney, parseMoney } from "@/lib/money";
 import { queryHref } from "@/lib/query-string";
 import { financialSettlementAction } from "@/modules/admin/actions";
-import { permissions } from "@/modules/auth/permissions";
+import { hasPermission, permissions } from "@/modules/auth/permissions";
 import { requirePermission } from "@/modules/auth/session";
 import { bankReconcileAction, financialBatchSettlementAction, financialReversalAction, ofxImportAction } from "@/modules/finance/actions";
 
@@ -82,7 +82,7 @@ function InstallmentTable({ rows, today, paymentMethods = [], occurredAt, allowS
 }
 
 export default async function FinancePage({ searchParams }: { searchParams: Promise<Search> }) {
-  await requirePermission(permissions.FINANCE_MANAGE);
+  const user = await requirePermission(permissions.FINANCE_MANAGE);
   const query = await searchParams;
   const today = dateInSaoPaulo();
   const occurredAt = dateTimeInSaoPaulo();
@@ -98,6 +98,9 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
   const hasFilters = Boolean(q || supplier || type || status || due !== "ALL" || from || to || minCents !== null || maxCents !== null);
   const advancedActive = Boolean(from || to || minCents !== null || maxCents !== null);
   const tab = tabs.find((item) => item === query.tab) ?? (type === "RECEIVABLE" ? "receber" : "pagar");
+  // Notas de compra cujas duplicatas ainda não foram confirmadas: não aparecem no a pagar até alguém confirmar o lançamento.
+  const pendingLaunches = (await pool.query<{ total: number }>("SELECT count(*)::int total FROM fiscal_invoices WHERE payable_status='PENDING'")).rows[0]?.total ?? 0;
+  const canLaunch = hasPermission(user, permissions.FISCAL_MANAGE);
 
   const [installments, dueCounts, settlements, paymentMethods, bankTransactions, suppliers] = await Promise.all([
     pool.query<Installment>(`SELECT i.id installment_id,a.id account_id,a.type,a.description,a.counterparty_name,p.name player_name,i.installment_number,i.source_reference,i.due_date::text,i.amount_cents,i.settled_cents,i.status,a.notes,a.fiscal_invoice_id,fi.number fiscal_number,fi.series fiscal_series,fi.issuer_cnpj_cpf supplier_document
@@ -187,6 +190,11 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
       { href: tabHref("conciliacao"), label: "Conciliação bancária", active: tab === "conciliacao" },
     ]}/>
 
+    {tab === "pagar" && pendingLaunches > 0 && <p className="notice-warn" role="status" data-testid="pending-launch">
+      {pendingLaunches} nota(s) fiscal(is) de compra aguardam a confirmação do lançamento e ainda não aparecem no a pagar.{" "}
+      {canLaunch ? <Link className="font-bold underline" href="/admin/fiscal?launch=PENDING">Conferir e confirmar</Link> : "Peça a quem cuida das notas fiscais para confirmar."}
+    </p>}
+
     {tab === "pagar" && <section className="grid grid-cols-1 gap-4">
       <div><h2 className="text-lg font-bold">Duplicatas por fornecedor</h2><p className="text-sm muted">Contas a pagar agrupadas pela empresa emitente. Use “Dar baixa” para registrar pagamentos totais ou parciais.</p></div>
       {supplierGroups.map((group) => <details className="card disclosure" key={group.key} open={group.openCents > 0 || undefined}>
@@ -197,7 +205,7 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
         </summary>
         <InstallmentTable rows={group.rows} today={today} paymentMethods={paymentMethods.rows} occurredAt={occurredAt} allowSettlement/>
       </details>)}
-      {!supplierGroups.length && <div className="card"><EmptyState icon={Banknote} title="Nenhuma duplicata a pagar" description={hasFilters ? "Nada encontrado com os filtros atuais." : "As duplicatas das NF-e de compra aparecem aqui automaticamente."}/></div>}
+      {!supplierGroups.length && <div className="card"><EmptyState icon={Banknote} title="Nenhuma duplicata a pagar" description={hasFilters ? "Nada encontrado com os filtros atuais." : "As duplicatas das NF-e de compra aparecem aqui depois que o lançamento da nota é confirmado em Notas fiscais."}/></div>}
     </section>}
 
     {tab === "receber" && <section className="card">

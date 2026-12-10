@@ -62,6 +62,8 @@ export const tenancy = {
   comanda_order_items: "STORE",
   comanda_events: "STORE",
   rate_limits: "GLOBAL",
+  // Menu lateral por loja (migração 0023).
+  store_menu_settings: "STORE",
   // Impressão térmica (migração 0021).
   print_terminals: "STORE",
   print_jobs: "STORE",

@@ -65,7 +65,7 @@ export default async function SaleDetailPage({ params }: { params: Promise<{ id:
             <td className="cell-wrap"><span className="cell-main"><b>{item.product_name}</b><small>{item.sku}</small></span></td>
             <td className="num">{item.quantity}</td>
             <td className="num">{formatMoney(item.unit_price_cents)}</td>
-            <td className="num">{item.discount_cents ? <span className="cell-main"><b>{(item.discount_bps / 100).toFixed(2)}%</b><small>{formatMoney(item.discount_cents)}</small></span> : <span className="muted">—</span>}</td>
+            <td className="num">{item.discount_cents ? <span className="cell-main"><b>{(item.discount_bps / 100).toFixed(2)}%</b><small>{formatMoney(item.discount_cents)}</small>{item.discount_forced && <small className="neg">Desconto forçado (acima do limite do produto)</small>}</span> : <span className="muted">—</span>}</td>
             <td className="num"><b>{formatMoney(item.total_cents)}</b></td>
           </tr>)}</tbody>
         </table></div>

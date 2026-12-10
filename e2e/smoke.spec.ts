@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import pg from "pg";
 import { encryptTotpSecret, generateTotpCode, generateTotpSecret } from "../src/modules/auth/totp";
 import { signComandaToken } from "../src/modules/comandas/token";
+import { buildNfe } from "../src/modules/platform/demo-data";
 import { expect, test, type Page } from "@playwright/test";
 
 const adminEmail = process.env.SEED_ADMIN_EMAIL ?? "admin@coliseu.local";
@@ -648,8 +649,11 @@ test.describe.serial("fluxos essenciais", () => {
     const deniedPage = await denied.newPage();
     await deniedPage.goto(link);
     await expect(deniedPage.getByRole("heading", { name: `Comanda ${number}` })).toBeVisible();
-    await deniedPage.getByRole("button", { name: "Permitir localização e continuar" }).click();
-    await expect(deniedPage.locator(".cmd-alert")).toContainText(/permitir a localiza/i);
+    // o clique pode chegar antes de a página hidratar e se perder: repete até o aviso aparecer
+    await expect(async () => {
+      await deniedPage.getByRole("button", { name: "Permitir localização e continuar" }).click();
+      await expect(deniedPage.locator(".cmd-alert")).toContainText(/permitir a localiza/i, { timeout: 3000 });
+    }).toPass({ timeout: 25_000 });
     await denied.close();
 
     const far = await browser.newContext({ ...mobile, permissions: ["geolocation"], geolocation: { latitude: -23.4, longitude: -46.8 } });
@@ -681,7 +685,7 @@ test.describe.serial("fluxos essenciais", () => {
     await expect(orders.getByText("Pedido do cliente")).toBeVisible();
     await expect(orders.getByText("2× " + product)).toBeVisible();
     await page.getByRole("button", { name: "Marcar entregue" }).click();
-    await expect(page.getByText("Pedido marcado como entregue.").or(page.locator(".order-card.is-delivered"))).toBeVisible();
+    await expect(page.getByText("Pedido marcado como entregue.").or(page.locator(".order-card.is-delivered")).first()).toBeVisible();
     await page.getByRole("link", { name: "Cobrar no PDV" }).click();
     await expect(page).toHaveURL(/\/pdv\?comanda=/);
     await expect(page.getByText(`Cobrando a comanda ${number}`)).toBeVisible();
@@ -1180,6 +1184,206 @@ test.describe.serial("fluxos essenciais", () => {
     await scan(barcode);
     await expect(notice).toContainText("está sem estoque nesta loja");
   });
+  test("menu lateral: o administrador esconde atalhos da loja e restaura o menu completo", async ({ page }) => {
+    await login(page, adminEmail, seedPassword);
+    const sidebar = page.getByRole("complementary", { name: "Navegação principal" });
+    try {
+      await page.goto("/admin/menu");
+      await expect(page.getByRole("heading", { name: "Menu lateral" })).toBeVisible();
+      // o atalho do próprio menu e a segurança da conta não podem sair
+      await expect(page.getByLabel(/^Menu lateral/)).toBeDisabled();
+      await expect(page.getByLabel(/^Minha segurança/)).toBeDisabled();
+      await page.getByLabel("Etiquetas", { exact: true }).uncheck();
+      await page.getByLabel("Impressoras", { exact: true }).uncheck();
+      await page.getByRole("button", { name: "Salvar menu" }).click();
+      await expect(page.getByText("Menu salvo: 2 atalho(s) escondido(s)")).toBeVisible();
+      await page.goto("/admin");
+      await expect(sidebar.getByRole("link", { name: "Produtos" })).toBeVisible();
+      await expect(sidebar.getByRole("link", { name: "Etiquetas" })).toHaveCount(0);
+      await expect(sidebar.getByRole("link", { name: "Impressoras" })).toHaveCount(0);
+      await expect(sidebar.getByRole("link", { name: "Menu lateral" })).toBeVisible();
+      // esconder o atalho não bloqueia a tela
+      await page.goto("/admin/labels");
+      await expect(page.getByRole("heading", { name: "Etiquetas" }).first()).toBeVisible();
+      await expect(sidebar.getByRole("link", { name: "Etiquetas" })).toHaveCount(0);
+      // e a escolha vale para a loja, não só para esta página: aparece marcada como escondida na tela do menu
+      await page.goto("/admin/menu");
+      await expect(page.getByLabel("Etiquetas", { exact: true })).not.toBeChecked();
+      await expect(page.getByLabel("Produtos", { exact: true })).toBeChecked();
+    } finally {
+      await page.goto("/admin/menu");
+      await page.getByRole("button", { name: "Restaurar menu completo" }).click();
+      await expect(page.getByText("Menu completo restaurado.")).toBeVisible();
+    }
+    await page.goto("/admin");
+    await expect(sidebar.getByRole("link", { name: "Etiquetas" })).toBeVisible();
+    await expect(sidebar.getByRole("link", { name: "Impressoras" })).toBeVisible();
+  });
+
+  test("nota fiscal: confirma o lançamento no a pagar, dispensa a nota de transporte e ativa o produto com preço na entrada", async ({ page }) => {
+    test.setTimeout(150_000);
+    const stamp = String(Date.now()).slice(-7);
+    const cnpj = process.env.SEFAZ_CNPJ ?? "11222333000181";
+    const saleNumber = Number(stamp);
+    const transportNumber = saleNumber + 1;
+    const sku = `E2ENF-${stamp}`;
+    const name = `Produto Nota E2E ${stamp}`;
+    const random = () => 0.5;
+    const base = { emittedAt: new Date(), supplier: { name: `Fornecedor E2E ${stamp}`, cnpj: "12345678000195" }, recipient: { name: "Loja E2E", cnpj }, random };
+    const venda = buildNfe({ ...base, number: saleNumber, items: [{ sku, name, ean: "SEM GTIN", unit: "UN", quantity: 3, unitCostCents: 1000 }], dueInDays: [30, 60] });
+    const transporte = buildNfe({ ...base, number: transportNumber, items: [{ sku: `FRETE-${stamp}`, name: `Frete E2E ${stamp}`, ean: "SEM GTIN", unit: "UN", quantity: 1, unitCostCents: 500 }], dueInDays: [30] });
+    await login(page, adminEmail, seedPassword);
+
+    // importa as duas notas do mesmo fornecedor: nenhuma duplicata vai sozinha para o contas a pagar
+    await page.goto("/admin/fiscal/integration");
+    await page.locator('input[type="file"][name="files"]').setInputFiles([
+      { name: "venda.xml", mimeType: "text/xml", buffer: Buffer.from(venda.xml) },
+      { name: "transporte.xml", mimeType: "text/xml", buffer: Buffer.from(transporte.xml) },
+    ]);
+    await page.getByRole("button", { name: "Importar XMLs" }).click();
+    await expect(page.getByText("2 importada(s), 0 duplicada(s) e 0 com erro")).toBeVisible({ timeout: 30_000 });
+
+    await page.goto("/admin/finance");
+    await expect(page.getByTestId("pending-launch")).toContainText("aguardam a confirmação do lançamento");
+    await expect(page.getByRole("link", { name: new RegExp(`Ver NF-e ${saleNumber}\\b`) })).toHaveCount(0);
+
+    await page.goto(`/admin/fiscal?q=${saleNumber}`);
+    const row = page.getByRole("row").filter({ has: page.getByRole("cell", { name: new RegExp(`^${saleNumber} Série`) }) });
+    await expect(row).toContainText("Aguardando confirmação");
+    await row.getByRole("link", { name: "Detalhes" }).click();
+    await expect(page.getByRole("heading", { name: new RegExp(`Nota ${saleNumber}`) })).toBeVisible();
+    await expect(page.getByText("Lançamento pendente")).toBeVisible();
+    const panel = page.getByTestId("launch-panel");
+    await expect(panel).toContainText("ainda NÃO está no contas a pagar");
+    await expect(panel).toContainText("Total das duplicatas");
+    await expect(panel).toContainText(/30,00/);
+
+    // dar entrada: o preço de venda e o ativo são escolhidos na própria conferência
+    await page.getByRole("button", { name: "Dar entrada no estoque" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByLabel(`Preço de venda de ${name}`)).toBeVisible();
+    await expect(dialog.getByLabel(`Ativar ${name}`)).not.toBeChecked(); // produto novo começa inativo
+    await dialog.getByLabel(`Ativar ${name}`).check();
+    await dialog.getByRole("button", { name: "Confirmar conferência" }).click();
+    await expect(page.getByText("Informe o preço de venda").first()).toBeVisible(); // ativar sem preço não passa
+    await dialog.getByLabel(`Preço de venda de ${name}`).fill("25,00");
+    await expect(dialog).toContainText(/margem 60/); // (25 − 10) ÷ 25
+    await dialog.getByRole("button", { name: "Confirmar conferência" }).click();
+    await expect(page.getByText("1 item(ns) lançado(s) no estoque")).toBeVisible();
+
+    // confirmar o lançamento: só agora as duplicatas entram no contas a pagar
+    await panel.getByRole("button", { name: "Confirmar lançamento" }).click();
+    await expect(page.getByText("Lançamento confirmado: 2 duplicata(s)")).toBeVisible();
+    await expect(page.getByTestId("launch-panel")).toHaveCount(0);
+    await expect(page.getByText("Lançada no a pagar")).toBeVisible();
+    await expect(page.getByRole("row", { name: /Aberta/ })).toHaveCount(2);
+
+    // a nota de transporte não vai para o a pagar: o motivo é obrigatório e fica registrado
+    await page.goto(`/admin/fiscal?q=${transportNumber}`);
+    await page.getByRole("row").filter({ has: page.getByRole("cell", { name: new RegExp(`^${transportNumber} Série`) }) }).getByRole("link", { name: "Detalhes" }).click();
+    await expect(page.getByTestId("launch-panel")).toContainText("ainda NÃO está no contas a pagar");
+    await page.getByRole("button", { name: "Não lançar no a pagar" }).click();
+    const reason = page.getByRole("dialog");
+    await reason.getByLabel("Motivo").fill("Nota de transporte: o valor já está na nota de venda");
+    await reason.getByRole("button", { name: "Não lançar", exact: true }).click();
+    await expect(page.getByText("Nota marcada como não lançada no contas a pagar.")).toBeVisible();
+    await expect(page.getByTestId("launch-panel")).toContainText("Motivo: Nota de transporte: o valor já está na nota de venda");
+    await expect(page.getByText("Não lançada no a pagar")).toBeVisible();
+
+    // financeiro: só a nota de venda está no a pagar
+    await page.goto(`/admin/finance?q=${saleNumber}`);
+    await expect(page.getByRole("link", { name: new RegExp(`Ver NF-e ${saleNumber}\\b`) }).first()).toBeVisible();
+    await page.goto(`/admin/finance?q=${transportNumber}`);
+    await expect(page.getByRole("link", { name: new RegExp(`Ver NF-e ${transportNumber}\\b`) })).toHaveCount(0);
+
+    // o produto entrou ativo e com o preço escolhido, e a venda dele já funciona no PDV
+    await page.goto(`/admin/products?q=${encodeURIComponent(name)}`);
+    const product = page.locator("tbody tr", { hasText: name });
+    await expect(product).toContainText(/25,00/);
+    await expect(product).toContainText("Ativo");
+    await page.goto("/pdv");
+    const search = page.getByPlaceholder("Nome, SKU ou código de barras");
+    await expect(search).toBeEnabled();
+    await search.fill(name);
+    await expect(page.getByRole("button", { name: new RegExp(name) })).toBeVisible();
+  });
+
+  test("PDV: desconto em dinheiro em produto sem desconto cadastrado fica como forçado, na auditoria e no relatório de produtos vendidos", async ({ page }) => {
+    test.setTimeout(150_000);
+    const stamp = String(Date.now()).slice(-9);
+    const sku = `DESC-${stamp}`;
+    const name = `Produto Desconto ${stamp}`;
+    await login(page, adminEmail, seedPassword);
+
+    await page.goto("/admin/products/new");
+    await page.getByLabel("SKU").fill(sku);
+    await page.getByLabel("Nome", { exact: true }).fill(name);
+    await page.getByLabel("Custo (R$)").fill("8,00");
+    await page.getByLabel("Venda (R$)").fill("20,00");
+    await page.getByLabel("Estoque inicial").fill("10");
+    await page.getByRole("button", { name: "Criar produto" }).click();
+    await expect(page).toHaveURL(/\/admin\/products\/[0-9a-f-]{36}$/);
+
+    await page.goto("/pdv");
+    const search = page.getByPlaceholder("Nome, SKU ou código de barras");
+    await expect(search).toBeEnabled();
+    await search.fill(sku);
+    await page.getByRole("button", { name: new RegExp(name) }).first().click();
+    const line = page.locator("article", { hasText: name });
+    // em porcentagem, passar do limite (0%) já avisa
+    const percent = line.getByLabel(`Desconto % de ${name}`);
+    await percent.fill("5");
+    await expect(line).toContainText("desconto forçado");
+    await line.getByRole("button", { name: "R$", exact: true }).click(); // troca para dinheiro mantendo o valor: 5% de 20,00 = 1,00
+    const money = line.getByLabel(`Desconto R$ de ${name}`);
+    await expect(money).toHaveValue("1,00");
+    await money.fill("3,00");
+    await expect(line).toContainText("Acima do limite deste produto (0%): desconto forçado, de");
+    await expect(page.locator("aside")).toContainText(/Descontos\s*- R\$\s*3,00/);
+    await expect(page.locator("aside")).toContainText(/17,00/);
+
+    await page.getByRole("button", { name: /Finalizar venda/ }).click();
+    await page.getByLabel("PIX").fill("17,00");
+    const saleResponse = page.waitForResponse((response) => response.url().endsWith("/api/sales"));
+    await page.getByRole("button", { name: "Confirmar venda" }).click();
+    const sale = await saleResponse;
+    expect(sale.status()).toBe(201);
+    const { id: saleId, discountCents, totalCents } = await sale.json();
+    expect({ discountCents, totalCents }).toEqual({ discountCents: 300, totalCents: 1700 });
+    await expect(page.getByText("Venda concluída")).toBeVisible();
+
+    // auditoria: o desconto forçado fica registrado com quem fez e o que foi
+    await page.goto(`/admin/audit?action=SALE_DISCOUNT_FORCED&q=${saleId}`);
+    const audit = page.locator("details.audit-row").first();
+    await expect(audit).toContainText("SALE_DISCOUNT_FORCED");
+    await audit.locator("summary").click();
+    await expect(audit).toContainText(name);
+    await expect(audit).toContainText('"discountCents": 300');
+    await expect(audit).toContainText('"informedBy": "CASH"');
+
+    // a venda marca o desconto forçado na lista e no detalhe
+    await page.goto("/admin/sales");
+    await expect(page.locator("tbody tr").first()).toContainText("Desconto forçado");
+    await page.goto(`/admin/sales/${saleId}`);
+    await expect(page.getByText("Desconto forçado (acima do limite do produto)")).toBeVisible();
+
+    // produtos vendidos: unidades, faturamento, custo, lucro e margem
+    await page.goto(`/admin/sales?view=products&product=${sku}`);
+    await expect(page.getByRole("heading", { name: "Vendas" })).toBeVisible();
+    const sold = page.getByRole("region", { name: "Produtos vendidos", exact: true }).locator("tbody tr");
+    await expect(sold).toHaveCount(1);
+    await expect(sold).toContainText(name);
+    await expect(sold).toContainText(/17,00/); // faturamento, já com o desconto
+    await expect(sold).toContainText(/8,00/);  // custo
+    await expect(sold).toContainText(/9,00/);  // lucro
+    await expect(sold).toContainText("52,9%"); // 9 ÷ 17
+    await expect(page.getByRole("region", { name: "Resumo dos produtos vendidos" })).toContainText("Lucro");
+    // ordenar por margem não quebra a tela
+    await page.getByRole("link", { name: "Maior margem" }).click();
+    await expect(page).toHaveURL(/sort=margin/);
+    await expect(sold).toHaveCount(1);
+  });
+
   test("o administrador do sistema criado pelo script, sem lojista, entra direto no painel do sistema", async ({ page }) => {
     test.skip(!process.env.DATABASE_URL, "precisa acessar o banco para criar o usuário pelo script");
     const email = `sistema-${Date.now()}@e2e.test`;

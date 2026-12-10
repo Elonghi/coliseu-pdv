@@ -5,7 +5,7 @@ import { AppError } from "@/lib/errors";
 import { distributeDfe, queryDfeByAccessKey } from "./client";
 import { getFiscalIdentityConfig, getSefazConfig, type FiscalIdentityConfig, type SefazConfig } from "./config";
 import { manifestationLabel, normalizeDfeXml, type NormalizedDfe } from "./xml";
-import { cancelFiscalPayable, createPayableFromFiscalInvoice } from "@/modules/finance/service";
+import { cancelFiscalPayable } from "@/modules/finance/service";
 import { cancelFiscalInvoiceStock } from "./stock";
 
 type SyncState = { id: string; last_nsu: string; max_nsu: string; next_sync_at: Date };
@@ -54,21 +54,13 @@ async function persistInvoice(client: PoolClient, stateId: string, sourceDocumen
   const current = await client.query<{ status: string }>("SELECT status FROM fiscal_invoices WHERE id=$1", [invoiceId]);
   if (current.rows[0]?.status === "CANCELED") {
     await cancelFiscalPayable(client, invoiceId);
+    // Nota cancelada não espera mais confirmação de lançamento.
+    await client.query("UPDATE fiscal_invoices SET payable_status='NONE',updated_at=now() WHERE id=$1 AND payable_status='PENDING'", [invoiceId]);
     await cancelFiscalInvoiceStock(client, invoiceId, actorId);
   } else if (invoice.hasFullXml && current.rows[0]?.status === "AUTHORIZED" && normalizeDocument(invoice.recipientCnpjCpf) === normalizeDocument(companyCnpj)) {
+    // As duplicatas NÃO entram no contas a pagar sozinhas: a nota fica aguardando a confirmação do lançamento (ver ./launch.ts).
     if (normalized.billing?.duplicates.length) {
-      await createPayableFromFiscalInvoice(client, {
-        fiscalInvoiceId: invoiceId,
-        actorId,
-        accessKey: invoice.accessKey,
-        number: invoice.number,
-        series: invoice.series,
-        issuerName: invoice.issuerName,
-        issuerDocument: invoice.issuerCnpjCpf,
-        issueAt: invoice.issueAt,
-        billingNumber: normalized.billing.invoiceNumber,
-        duplicates: normalized.billing.duplicates,
-      });
+      await client.query("UPDATE fiscal_invoices SET payable_status='PENDING',updated_at=now() WHERE id=$1 AND payable_status='NONE'", [invoiceId]);
     }
   }
   return invoiceId;
@@ -86,6 +78,7 @@ async function persistEvent(client: PoolClient, stateId: string, sourceDocumentI
   if (event.eventType === "110111") {
     await client.query("UPDATE fiscal_invoices SET status='CANCELED',updated_at=now() WHERE id=$1", [invoiceId]);
     await cancelFiscalPayable(client, invoiceId);
+    await client.query("UPDATE fiscal_invoices SET payable_status='NONE',updated_at=now() WHERE id=$1 AND payable_status='PENDING'", [invoiceId]);
     await cancelFiscalInvoiceStock(client, invoiceId, actorId);
   }
   const manifestation = manifestationLabel(event.eventType);
@@ -188,7 +181,7 @@ export async function importFiscalXmlBatch(
           if (existing.rows[0].source_document_id) await persistInvoice(client, state.id, existing.rows[0].source_document_id, normalized, identity.cnpj, actorId);
           await client.query("COMMIT");
           transactionOpen = false;
-          results.push({ fileName, status: "DUPLICATE", accessKey: invoice.accessKey, message: "NF-e já cadastrada; duplicatas financeiras verificadas." });
+          results.push({ fileName, status: "DUPLICATE", accessKey: invoice.accessKey, message: "NF-e já cadastrada." });
           continue;
         }
         const source = await client.query<{ id: string }>(`INSERT INTO fiscal_dfe_documents

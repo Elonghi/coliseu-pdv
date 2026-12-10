@@ -47,21 +47,38 @@ async function catalogDefaults(client: PoolClient, unitCode: string) {
   return { categoryId: category.rows[0].id, unitId: unit.rows[0].id };
 }
 
-async function resolveProduct(client: PoolClient, item: FiscalItemRow, input: FiscalStockInput, unitCostCents: number) {
-  const supplierDocument = normalizedDocument(input.issuerDocument);
+const supplierCodeOf = (item: Pick<FiscalItemRow, "product_code" | "ean" | "description">) => {
   const ean = normalizedEan(item.ean);
-  const supplierCode = (normalizedCode(item.product_code) ?? (ean ? `EAN:${ean}` : `DESC:${normalizedCode(item.description)}`))?.slice(0, 180);
-  if (!supplierCode) throw new Error("Item fiscal sem código, EAN ou descrição para vinculação ao catálogo.");
+  return (normalizedCode(item.product_code) ?? (ean ? `EAN:${ean}` : `DESC:${normalizedCode(item.description)}`))?.slice(0, 180);
+};
 
+type Queryable = Pick<PoolClient, "query">;
+
+/** Procura o produto que este item da nota vai atualizar: primeiro o vínculo com o fornecedor, depois o catálogo da loja (código de barras, SKU ou nome). */
+async function findExistingProduct(client: Queryable, item: FiscalItemRow, issuerDocument?: string): Promise<{ id: string; mapped: boolean } | null> {
+  const supplierDocument = normalizedDocument(issuerDocument);
+  const ean = normalizedEan(item.ean);
+  const supplierCode = supplierCodeOf(item);
+  if (!supplierCode) return null;
   // Cada loja tem os seus produtos e vínculos: o da loja da nota vale antes do compartilhado.
   const mapped = await client.query<{ id: string }>(`SELECT p.id FROM supplier_product_mappings m JOIN products p ON p.id=m.product_id
     WHERE m.supplier_document=$1 AND m.supplier_product_code=$2 AND ${productOfActiveStoreSql("p")} ORDER BY p.store_id NULLS LAST LIMIT 1`, [supplierDocument, supplierCode]);
-  if (mapped.rows[0]) return { productId: mapped.rows[0].id, created: false };
-
+  if (mapped.rows[0]) return { id: mapped.rows[0].id, mapped: true };
   const byCatalog = await client.query<{ id: string }>(`SELECT p.id FROM products p
     WHERE ${productOfActiveStoreSql("p")} AND (($1::text IS NOT NULL AND p.barcode=$1) OR upper(p.sku)=$2 OR lower(p.name)=lower($3))
     ORDER BY CASE WHEN p.barcode=$1 THEN 0 WHEN upper(p.sku)=$2 THEN 1 ELSE 2 END,p.active DESC,p.store_id NULLS LAST LIMIT 1`, [ean ?? null, normalizedCode(item.product_code) ?? "", item.description]);
-  let productId = byCatalog.rows[0]?.id;
+  return byCatalog.rows[0] ? { id: byCatalog.rows[0].id, mapped: false } : null;
+}
+
+async function resolveProduct(client: PoolClient, item: FiscalItemRow, input: FiscalStockInput, unitCostCents: number) {
+  const supplierDocument = normalizedDocument(input.issuerDocument);
+  const ean = normalizedEan(item.ean);
+  const supplierCode = supplierCodeOf(item);
+  if (!supplierCode) throw new Error("Item fiscal sem código, EAN ou descrição para vinculação ao catálogo.");
+
+  const found = await findExistingProduct(client, item, input.issuerDocument);
+  if (found?.mapped) return { productId: found.id, created: false };
+  let productId = found?.id;
   let created = false;
   if (!productId) {
     const { categoryId, unitId } = await catalogDefaults(client, normalizedUnit(item.unit));
@@ -89,6 +106,43 @@ async function resolveProduct(client: PoolClient, item: FiscalItemRow, input: Fi
 
 export type FiscalStockEntryResult = { entered: number; alreadyEntered: number; errors: number };
 
+/** O que dá para acertar no produto na hora da entrada: se ele já fica ativo para venda e por quanto. */
+export type FiscalProductSetup = { active?: boolean; salePriceCents?: number };
+
+export type FiscalItemProductPreview = { productId: string; name: string; sku: string; active: boolean; salePriceCents: number; costCents: number };
+
+/** Produto que cada item da nota vai atualizar (ou nada, se for criar um novo), para a conferência mostrar o preço e a situação atuais. */
+export async function previewFiscalItemProducts(invoiceId: string): Promise<Map<string, FiscalItemProductPreview>> {
+  const items = await pool.query<FiscalItemRow & { issuer_cnpj_cpf: string | null }>(`SELECT i.id,i.product_code,i.ean,i.description,i.ncm,i.cfop,i.unit,i.quantity,
+    i.unit_value_cents::float8,i.total_cents::float8,i.discount_cents::float8,i.freight_cents::float8,i.insurance_cents::float8,i.other_cents::float8,f.issuer_cnpj_cpf
+    FROM fiscal_invoice_items i JOIN fiscal_invoices f ON f.id=i.invoice_id WHERE i.invoice_id=$1 ORDER BY i.item_number`, [invoiceId]);
+  const previews = new Map<string, FiscalItemProductPreview>();
+  for (const item of items.rows) {
+    const found = await findExistingProduct(pool, item, item.issuer_cnpj_cpf ?? undefined);
+    if (!found) continue;
+    const product = await pool.query<{ id: string; name: string; sku: string; active: boolean; sale_price_cents: number; cost_cents: number }>("SELECT id,name,sku,active,sale_price_cents,cost_cents FROM products WHERE id=$1", [found.id]);
+    const row = product.rows[0];
+    if (row) previews.set(item.id, { productId: row.id, name: row.name, sku: row.sku, active: row.active, salePriceCents: row.sale_price_cents, costCents: row.cost_cents });
+  }
+  return previews;
+}
+
+/** Aplica o preço de venda e o ativo/inativo escolhidos na entrada. Mexer em produto é auditado com o antes e o depois. */
+async function applyProductSetup(client: PoolClient, productId: string, created: boolean, setup: FiscalProductSetup, input: FiscalStockInput, itemId: string) {
+  if (setup.active === undefined && setup.salePriceCents === undefined) return;
+  const current = (await client.query<{ name: string; active: boolean; sale_price_cents: number }>("SELECT name,active,sale_price_cents FROM products WHERE id=$1 FOR UPDATE", [productId])).rows[0];
+  if (!current) return;
+  const price = setup.salePriceCents ?? current.sale_price_cents;
+  const active = setup.active ?? current.active;
+  if (!Number.isSafeInteger(price) || price < 0 || price > 2_147_483_647) throw new AppError(`O preço de venda de "${current.name}" está fora do limite aceito.`, 422);
+  if (active && price <= 0) throw new AppError(`Informe o preço de venda de "${current.name}" para deixá-lo ativo.`, 422);
+  // Produto novo nasce com o custo como preço: ativar sem dizer o preço faria vender sem margem por descuido.
+  if (created && active && setup.salePriceCents === undefined) throw new AppError(`Informe o preço de venda de "${current.name}" para deixá-lo ativo: o produto é novo e ainda está com o preço igual ao custo.`, 422);
+  if (price === current.sale_price_cents && active === current.active) return;
+  await client.query("UPDATE products SET sale_price_cents=$1,active=$2,updated_at=now() WHERE id=$3", [price, active, productId]);
+  await client.query("INSERT INTO audit_logs (user_id,action,entity_type,entity_id,before,after) VALUES ($1,'FISCAL_PRODUCT_SETUP','product',$2,$3,$4)", [input.actorId ?? null, productId, JSON.stringify({ salePriceCents: current.sale_price_cents, active: current.active }), JSON.stringify({ salePriceCents: price, active, invoiceId: input.invoiceId, invoiceItemId: itemId })]);
+}
+
 /** A conferência guarda a decisão sobre o item no campo de observação do estoque; ele é limpo quando o item entra. */
 export const FISCAL_ITEM_MISSING_PREFIX = "Falta registrada";
 export const FISCAL_ITEM_SKIPPED_PREFIX = "Não entra no estoque";
@@ -97,7 +151,7 @@ export const fiscalItemMark = (text?: string | null) => text?.startsWith(FISCAL_
 type EntryOutcome = "entered" | "already" | "error";
 
 /** Lança um item da nota no estoque; `receivedQuantity` permite entrada parcial, mantendo o custo unitário da nota. */
-async function enterFiscalItem(client: PoolClient, item: FiscalItemRow, input: FiscalStockInput, receivedQuantity?: number): Promise<EntryOutcome> {
+async function enterFiscalItem(client: PoolClient, item: FiscalItemRow, input: FiscalStockInput, receivedQuantity?: number, setup?: FiscalProductSetup): Promise<EntryOutcome> {
   const quantity = Number(item.quantity);
   if (!Number.isSafeInteger(quantity) || quantity <= 0) {
     await client.query("UPDATE fiscal_invoice_items SET stock_import_error=$1 WHERE id=$2", [`Quantidade ${item.quantity ?? "ausente"} não é inteira e positiva.`, item.id]);
@@ -116,7 +170,7 @@ async function enterFiscalItem(client: PoolClient, item: FiscalItemRow, input: F
   }
   const received = receivedQuantity ?? quantity;
   const enteredCost = received === quantity ? totalCost : Math.round((totalCost * received) / quantity);
-  const { productId } = await resolveProduct(client, item, input, unitCostCents);
+  const { productId, created } = await resolveProduct(client, item, input, unitCostCents);
   const level = (await lockStock(client, [productId])).get(productId)!;
   const existing = await client.query("SELECT 1 FROM stock_movements WHERE fiscal_invoice_item_id=$1 AND type='FISCAL_ENTRY'", [item.id]);
   if (existing.rowCount) {
@@ -132,6 +186,7 @@ async function enterFiscalItem(client: PoolClient, item: FiscalItemRow, input: F
     VALUES ($1,'FISCAL_ENTRY',$2,$3,$4,$5,$6,$7)`, [productId, received, previous, next, item.id, input.actorId ?? null, received === quantity ? `Entrada confirmada da NF-e ${reference}` : `Entrada parcial da NF-e ${reference}: recebidas ${received} de ${quantity}`]);
   await client.query("UPDATE fiscal_invoice_items SET product_id=$1,stock_unit_cost_cents=$2,stock_imported_at=now(),stock_reversed_at=NULL,stock_import_error=NULL WHERE id=$3", [productId, unitCostCents, item.id]);
   await client.query("INSERT INTO audit_logs (user_id,action,entity_type,entity_id,after) VALUES ($1,'FISCAL_STOCK_ENTRY','fiscal_invoice_item',$2,$3)", [input.actorId ?? null, item.id, JSON.stringify({ invoiceId: input.invoiceId, productId, quantity: received, invoicedQuantity: quantity, unitCostCents, previousQuantity: previous, newQuantity: next })]);
+  if (setup) await applyProductSetup(client, productId, created, setup, input, item.id);
   return "entered";
 }
 
@@ -194,7 +249,7 @@ export async function receiveFiscalInvoiceStock(invoiceId: string, actorId?: str
   }
 }
 
-export type FiscalReceiptDecision = { itemId: string; action: "RECEIVED" | "MISSING" | "SKIPPED"; quantity?: number };
+export type FiscalReceiptDecision = { itemId: string; action: "RECEIVED" | "MISSING" | "SKIPPED"; quantity?: number; active?: boolean; salePriceCents?: number };
 export type FiscalReceiptResult = FiscalStockEntryResult & { missing: number; skipped: number };
 
 /** Conferência de recebimento: lança só o que chegou, registra faltas e dispensa itens que não entram no estoque. */
@@ -223,7 +278,7 @@ export async function receiveFiscalInvoiceItems(invoiceId: string, decisions: Fi
         const received = decision.quantity ?? invoiced;
         if (!Number.isInteger(received) || received <= 0) throw new AppError(`Informe uma quantidade recebida válida para "${item.description}".`, 422);
         if (received > invoiced) throw new AppError(`A quantidade recebida de "${item.description}" não pode ser maior que a da nota (${invoiced}).`, 422);
-        const outcome = await enterFiscalItem(client, item, input, received);
+        const outcome = await enterFiscalItem(client, item, input, received, { active: decision.active, salePriceCents: decision.salePriceCents });
         if (outcome === "entered") result.entered++;
         else if (outcome === "already") result.alreadyEntered++;
         else result.errors++;

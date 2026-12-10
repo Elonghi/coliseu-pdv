@@ -1,13 +1,16 @@
 import type { LucideIcon } from "lucide-react";
 import {
   ArrowLeftRight, Banknote, BarChart3, Boxes, ClipboardCheck, Compass, CreditCard, FileInput,
-  FileText, History, LayoutDashboard, Package, Printer, Receipt, ShieldCheck, ShoppingBag, Tags, Trophy, Truck,
+  FileText, History, LayoutDashboard, ListChecks, Package, Printer, Receipt, ShieldCheck, ShoppingBag, Tags, Trophy, Truck,
   UserRound, Users, WalletCards,
 } from "lucide-react";
 import { permissions, type Permission } from "@/modules/auth/permissions";
 
 /** Links que só o administrador vê (o guia de primeiros passos é para quem configura o sistema). */
-export const adminOnlyHrefs: ReadonlySet<string> = new Set(["/admin/primeiros-passos"]);
+export const adminOnlyHrefs: ReadonlySet<string> = new Set(["/admin/primeiros-passos", "/admin/menu"]);
+
+/** Atalhos que nunca saem do menu: a tela que escolhe o que aparece (senão o administrador se tranca fora dela) e a segurança da própria conta. */
+export const lockedHrefs: ReadonlySet<string> = new Set(["/admin/menu", "/security"]);
 
 export type AdminNavigationLink = readonly [href: string, label: string, icon: LucideIcon, permission: Permission | null];
 export type AdminNavigationGroup = { id: string; label: string; links: readonly AdminNavigationLink[] };
@@ -19,4 +22,5 @@ export const adminNavigationGroups = [
   { id: "relationship", label: "Relacionamento", links: [["/admin/players", "Jogadores", UserRound, permissions.PLAYERS_MANAGE], ["/admin/users", "Usuários", Users, permissions.USERS_MANAGE]] },
   { id: "fiscal", label: "Fiscal", links: [["/admin/fiscal", "Notas fiscais", FileText, permissions.FISCAL_MANAGE], ["/admin/fiscal/movements", "Entradas e saídas", ArrowLeftRight, permissions.FISCAL_MANAGE], ["/admin/fiscal/integration", "Importação e SEFAZ", FileInput, permissions.FISCAL_MANAGE]] },
   { id: "security", label: "Segurança", links: [["/admin/audit", "Auditoria", History, permissions.AUDIT_VIEW], ["/security", "Minha segurança", ShieldCheck, null]] },
+  { id: "settings", label: "Configurações", links: [["/admin/menu", "Menu lateral", ListChecks, null]] },
 ] as const satisfies readonly AdminNavigationGroup[];

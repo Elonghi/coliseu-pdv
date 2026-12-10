@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Download, FileText, PackageCheck } from "lucide-react";
+import { CheckCircle2, Download, FileText, PackageCheck } from "lucide-react";
 import { ActionForm } from "@/components/action-form";
 import { FiscalReceiptChecklist } from "@/components/fiscal-receipt-checklist";
 import { Modal } from "@/components/modal";
@@ -11,7 +11,9 @@ import { formatMoney } from "@/lib/money";
 import { permissions } from "@/modules/auth/permissions";
 import { requirePermission } from "@/modules/auth/session";
 import { fiscalDirection, fiscalDirectionLabel } from "@/modules/fiscal/direction";
-import { fiscalItemMark } from "@/modules/fiscal/stock";
+import { previewFiscalDuplicates, type PayableStatus } from "@/modules/fiscal/launch";
+import { confirmFiscalLaunchAction, dismissFiscalLaunchAction } from "@/modules/fiscal/launch-actions";
+import { fiscalItemMark, previewFiscalItemProducts, type FiscalItemProductPreview } from "@/modules/fiscal/stock";
 import { fiscalReceiptAction } from "@/modules/fiscal/stock-actions";
 
 export const dynamic = "force-dynamic";
@@ -35,7 +37,7 @@ export default async function FiscalInvoicePage({ params }: { params: Promise<{ 
   const user = await requirePermission(permissions.FISCAL_MANAGE);
   const { id } = await params;
   const [invoice, items, events, duplicates] = await Promise.all([
-    pool.query<{ id: string; company_cnpj: string; access_key: string; has_full_xml: boolean; status: string; issuer_cnpj_cpf: string | null; issuer_name: string | null; issuer_state_registration: string | null; recipient_cnpj_cpf: string | null; recipient_name: string | null; recipient_state_registration: string | null; issue_at: Date | null; authorization_at: Date | null; operation_type: number | null; model: string | null; series: string | null; number: string | null; operation_nature: string | null; total_cents: number | null; protocol: string | null; manifestation_status: string | null; xml_version: string | null; original_file_name: string | null; origin: string }>("SELECT f.id,s.company_cnpj,f.access_key,f.has_full_xml,f.status,f.issuer_cnpj_cpf,f.issuer_name,f.issuer_state_registration,f.recipient_cnpj_cpf,f.recipient_name,f.recipient_state_registration,f.issue_at,f.authorization_at,f.operation_type,f.model,f.series,f.number,f.operation_nature,f.total_cents::float8 AS total_cents,f.protocol,f.manifestation_status,f.xml_version,d.original_file_name,CASE WHEN d.import_batch_id IS NULL THEN 'SEFAZ' ELSE 'XML importado' END origin FROM fiscal_invoices f JOIN sefaz_sync_states s ON s.id=f.sync_state_id LEFT JOIN fiscal_dfe_documents d ON d.id=f.source_document_id WHERE f.id=$1", [id]),
+    pool.query<{ id: string; company_cnpj: string; access_key: string; has_full_xml: boolean; status: string; issuer_cnpj_cpf: string | null; issuer_name: string | null; issuer_state_registration: string | null; recipient_cnpj_cpf: string | null; recipient_name: string | null; recipient_state_registration: string | null; issue_at: Date | null; authorization_at: Date | null; operation_type: number | null; model: string | null; series: string | null; number: string | null; operation_nature: string | null; total_cents: number | null; protocol: string | null; manifestation_status: string | null; xml_version: string | null; original_file_name: string | null; origin: string; payable_status: PayableStatus; payable_decided_at: Date | null; payable_decision_note: string | null; payable_decided_by: string | null }>("SELECT f.payable_status,f.payable_decided_at,f.payable_decision_note,du.name payable_decided_by,f.id,s.company_cnpj,f.access_key,f.has_full_xml,f.status,f.issuer_cnpj_cpf,f.issuer_name,f.issuer_state_registration,f.recipient_cnpj_cpf,f.recipient_name,f.recipient_state_registration,f.issue_at,f.authorization_at,f.operation_type,f.model,f.series,f.number,f.operation_nature,f.total_cents::float8 AS total_cents,f.protocol,f.manifestation_status,f.xml_version,d.original_file_name,CASE WHEN d.import_batch_id IS NULL THEN 'SEFAZ' ELSE 'XML importado' END origin FROM fiscal_invoices f JOIN sefaz_sync_states s ON s.id=f.sync_state_id LEFT JOIN fiscal_dfe_documents d ON d.id=f.source_document_id LEFT JOIN users du ON du.id=f.payable_decided_by_id WHERE f.id=$1", [id]),
     pool.query<FiscalItem>(`SELECT i.id,i.item_number,i.product_code,i.ean,i.description,i.ncm,i.cfop,i.unit,i.quantity,i.unit_value_cents::float8 AS unit_value_cents,i.total_cents::float8 AS total_cents,i.discount_cents::float8 AS discount_cents,i.freight_cents::float8 AS freight_cents,i.insurance_cents::float8 AS insurance_cents,i.other_cents::float8 AS other_cents,i.product_id,p.name product_name,p.sku product_sku,p.active product_active,i.stock_unit_cost_cents,i.stock_imported_at,i.stock_reversed_at,i.stock_import_error,
       (SELECT m.quantity_delta FROM stock_movements m WHERE m.fiscal_invoice_item_id=i.id AND m.type='FISCAL_ENTRY' LIMIT 1) received_quantity
       FROM fiscal_invoice_items i LEFT JOIN products p ON p.id=i.product_id WHERE i.invoice_id=$1 ORDER BY i.item_number`, [id]),
@@ -64,6 +66,12 @@ export default async function FiscalInvoicePage({ params }: { params: Promise<{ 
   const canManageStock = user.role === "ADMIN" || user.permissions.includes(permissions.STOCK_MANAGE);
   const canReceive = direction === "ENTRY" && note.status === "AUTHORIZED" && note.has_full_xml && receiptItems.length > 0 && canManageStock;
   const unitCost = (item: FiscalItem) => item.stock_unit_cost_cents ?? item.unit_value_cents;
+  // Produto que cada item vai atualizar (preço e situação atuais) e as duplicatas que o XML traz, para decidir antes de confirmar.
+  const [previews, planned] = await Promise.all([
+    canReceive ? previewFiscalItemProducts(id) : Promise.resolve(new Map<string, FiscalItemProductPreview>()),
+    note.payable_status === "PENDING" || note.payable_status === "DISMISSED" ? previewFiscalDuplicates(id) : Promise.resolve({ duplicates: [] as { number?: string; dueDate: string; amountCents: number }[], billingNumber: undefined }),
+  ]);
+  const plannedTotal = planned.duplicates.reduce((total, duplicate) => total + duplicate.amountCents, 0);
 
   return <div className="section-gap">
     <PageHeader
@@ -74,6 +82,9 @@ export default async function FiscalInvoicePage({ params }: { params: Promise<{ 
       actions={<>
         <Badge tone="warn">{note.origin}</Badge>
         <Badge tone={note.status === "AUTHORIZED" ? "ok" : note.status === "CANCELED" ? "danger" : "warn"} dot>{statusLabel[note.status] ?? note.status}</Badge>
+        {note.payable_status === "PENDING" && <Badge tone="warn" dot>Lançamento pendente</Badge>}
+        {note.payable_status === "LAUNCHED" && <Badge tone="ok" dot>Lançada no a pagar</Badge>}
+        {note.payable_status === "DISMISSED" && <Badge dot>Não lançada no a pagar</Badge>}
         {note.has_full_xml && <>
           <a className="btn btn-ghost" href={`/api/fiscal/invoices/${note.id}/xml`}><Download size={15}/>Baixar XML</a>
           <a className="btn btn-primary" href={`/api/fiscal/invoices/${note.id}/pdf`}><FileText size={15}/>Baixar DANFE PDF</a>
@@ -99,7 +110,7 @@ export default async function FiscalInvoicePage({ params }: { params: Promise<{ 
       <div className="panel-head">
         <div>
           <h2 className="panel-title">Itens da nota e entrada no estoque</h2>
-          <p className="panel-desc">Importar a NF-e não altera o estoque. Confirme o recebimento físico para lançar quantidades e custos; produtos novos serão criados inativos para revisão.</p>
+          <p className="panel-desc">Importar a NF-e não altera o estoque. Confirme o recebimento físico para lançar quantidades e custos; ao dar entrada você escolhe o preço de venda e se cada produto já entra ativo (produtos novos começam inativos).</p>
         </div>
         <div className="page-actions">
           {resolved && <Badge tone="ok" dot>{skippedItems.length ? "Conferência concluída" : "Entrada concluída"}</Badge>}
@@ -112,7 +123,7 @@ export default async function FiscalInvoicePage({ params }: { params: Promise<{ 
             trigger={<><PackageCheck size={16}/>{awaiting.length ? "Dar entrada no estoque" : "Revisar itens"}</>}
             triggerClassName="btn btn-primary"
             title={`Conferir recebimento · NF-e ${note.number ?? ""}`.trim()}
-            description="Confirme o que chegou. Só o que for marcado como recebido entra no estoque; o restante você pode lançar depois."
+            description="Confirme o que chegou. Só o que for marcado como recebido entra no estoque; o restante você pode lançar depois. Já aproveite para definir o preço de venda e se cada produto entra ativo."
           >
             <ActionForm action={fiscalReceiptAction} submitLabel="Confirmar conferência" className="grid gap-4">
               <input type="hidden" name="invoiceId" value={note.id}/>
@@ -123,6 +134,8 @@ export default async function FiscalInvoicePage({ params }: { params: Promise<{ 
                 quantity: Number(item.quantity) || 0,
                 unit: item.unit ?? "",
                 initial: stateOf(item) === "missing" ? "MISSING" : stateOf(item) === "skipped" ? "SKIPPED" : "RECEIVED",
+                costCents: unitCost(item) === null ? null : Math.round(unitCost(item)!),
+                existing: previews.get(item.id) ? { name: previews.get(item.id)!.name, active: previews.get(item.id)!.active, salePriceCents: previews.get(item.id)!.salePriceCents, costCents: previews.get(item.id)!.costCents } : null,
               }))}/>
               <label className="label">Observação da conferência (opcional)<input className="field" name="observation" maxLength={300} placeholder="Ex.: faltou 1 caixa; fornecedor envia na próxima semana"/></label>
               <p className="field-hint">Esta operação será registrada na auditoria.</p>
@@ -166,9 +179,32 @@ export default async function FiscalInvoicePage({ params }: { params: Promise<{ 
 
     <section className="card">
       <div className="panel-head">
-        <div><h2 className="panel-title">Duplicatas / contas a pagar</h2><p className="panel-desc">Parcelas extraídas do grupo de cobrança do XML.</p></div>
+        <div><h2 className="panel-title">Duplicatas / contas a pagar</h2><p className="panel-desc">Parcelas extraídas do grupo de cobrança do XML. Elas só entram no contas a pagar quando você confirma o lançamento da nota.</p></div>
         {duplicates.rowCount ? <Link className="btn btn-ghost btn-sm" href="/admin/finance">Abrir financeiro</Link> : null}
       </div>
+      {(note.payable_status === "PENDING" || note.payable_status === "DISMISSED") && <div className="p-4 grid gap-3" data-testid="launch-panel">
+        <p className={`notice-${note.payable_status === "PENDING" ? "warn" : "ok"} p-3 rounded-lg`}>{note.payable_status === "PENDING"
+          ? "Esta nota ainda NÃO está no contas a pagar. Se o fornecedor mandou duas notas (por exemplo a de venda e a de transporte), confira antes de lançar para não duplicar valores."
+          : <>Esta nota foi marcada como não lançada{note.payable_decided_by ? ` por ${note.payable_decided_by}` : ""}{note.payable_decided_at ? ` em ${formatDateTime(note.payable_decided_at)}` : ""}.{note.payable_decision_note ? ` Motivo: ${note.payable_decision_note}` : ""}</>}</p>
+        {planned.duplicates.length > 0 && <div className="table-wrap"><table>
+          <thead><tr><th>Duplicata</th><th>Vencimento</th><th className="num">Valor</th></tr></thead>
+          <tbody>{planned.duplicates.map((duplicate, index) => <tr key={`${duplicate.number ?? index}`}><td><b>{duplicate.number ?? index + 1}</b></td><td>{formatDueDate(duplicate.dueDate)}</td><td className="num">{formatMoney(duplicate.amountCents)}</td></tr>)}</tbody>
+          <tfoot><tr><td colSpan={2}><b>Total das duplicatas</b></td><td className="num"><b>{formatMoney(plannedTotal)}</b></td></tr></tfoot>
+        </table></div>}
+        <div className="page-actions">
+          <ActionForm action={confirmFiscalLaunchAction} submitLabel="Confirmar lançamento" submitVariant="success" inline>
+            <input type="hidden" name="invoiceId" value={note.id}/>
+          </ActionForm>
+          {note.payable_status === "PENDING" && <Modal trigger="Não lançar no a pagar" triggerClassName="btn btn-ghost" title={`Não lançar a NF-e ${note.number ?? ""}`.trim()} description="A nota continua cadastrada (o estoque pode seguir normal), mas as duplicatas dela não vão para o contas a pagar.">
+            <ActionForm action={dismissFiscalLaunchAction} submitLabel="Não lançar" submitVariant="danger" className="grid gap-4">
+              <input type="hidden" name="invoiceId" value={note.id}/>
+              <label className="label">Motivo<input className="field" name="reason" required minLength={5} maxLength={300} placeholder="Ex.: nota de transporte, valor já está na nota de venda"/></label>
+              <p className="field-hint">Isto será registrado na auditoria. Você pode confirmar o lançamento depois, se mudar de ideia.</p>
+            </ActionForm>
+          </Modal>}
+        </div>
+      </div>}
+      {note.payable_status === "LAUNCHED" && note.payable_decided_at && <p className="panel-desc px-4 pb-2"><CheckCircle2 size={14} className="inline"/> Lançamento confirmado{note.payable_decided_by ? ` por ${note.payable_decided_by}` : ""} em {formatDateTime(note.payable_decided_at)}.</p>}
       {duplicates.rowCount ? <div className="table-wrap"><table>
         <thead><tr><th>Duplicata</th><th>Vencimento</th><th className="num">Valor</th><th className="num">Liquidado</th><th>Status</th></tr></thead>
         <tbody>{duplicates.rows.map((duplicate) => <tr key={duplicate.id}>
@@ -178,7 +214,7 @@ export default async function FiscalInvoicePage({ params }: { params: Promise<{ 
           <td className="num">{formatMoney(duplicate.settled_cents)}</td>
           <td><Badge tone={duplicate.status === "SETTLED" ? "ok" : duplicate.status === "PARTIAL" ? "warn" : duplicate.status === "CANCELED" ? "neutral" : "info"} dot>{duplicateStatus[duplicate.status] ?? duplicate.status}</Badge></td>
         </tr>)}</tbody>
-      </table></div> : <EmptyState title="Sem duplicatas" description="Esta NF-e não gerou duplicatas no contas a pagar."/>}
+      </table></div> : note.payable_status === "PENDING" || note.payable_status === "DISMISSED" ? null : <EmptyState title="Sem duplicatas" description="Esta NF-e não trouxe duplicatas para o contas a pagar."/>}
     </section>
 
     <section className="card">

@@ -12,7 +12,7 @@ const STORAGE_KEY = "coliseu:admin-menu-collapsed";
 
 const storeLabel = (user: SessionUser) => user.consolidated ? `Todas as lojas (${user.stores.length})` : user.stores.find((store) => store.id === user.activeStoreId)?.name ?? "Sem loja";
 
-export function AdminShell({ user, version, children }: { user: SessionUser; version: string; children: React.ReactNode }) {
+export function AdminShell({ user, version, hiddenHrefs = [], children }: { user: SessionUser; version: string; hiddenHrefs?: string[]; children: React.ReactNode }) {
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -44,7 +44,7 @@ export function AdminShell({ user, version, children }: { user: SessionUser; ver
         <span className="admin-avatar">{user.name.slice(0, 1).toUpperCase()}</span>
       </header>
       {mobileOpen && <button className="admin-menu-backdrop" type="button" onClick={() => setMobileOpen(false)} aria-label="Fechar menu"/>}
-      <AdminNav user={user} collapsed={collapsed} mobileOpen={mobileOpen} onToggle={toggle} onClose={() => setMobileOpen(false)}/>
+      <AdminNav user={user} hiddenHrefs={hiddenHrefs} collapsed={collapsed} mobileOpen={mobileOpen} onToggle={toggle} onClose={() => setMobileOpen(false)}/>
       <main className="admin-content">
         {children}
         <footer className="admin-footer"><span>{storeLabel(user)} · Coliseon Gestão PDV</span><span title="Versão do sistema">Versão {version}</span></footer>

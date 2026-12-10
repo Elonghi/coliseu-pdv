@@ -1,12 +1,13 @@
 /* Product images are authenticated route assets; bypassing next/image avoids unauthenticated optimizer fetches. */
 /* eslint-disable @next/next/no-img-element */
 import Link from "next/link";
-import { Package, PackageSearch, Pencil, Plus } from "lucide-react";
+import { BarChart3, Package, PackageSearch, Pencil, Plus } from "lucide-react";
 import { FilterBar, SearchField } from "@/components/filter-bar";
 import { Badge, EmptyState, Pagination, PageHeader } from "@/components/ui";
 import { ProductStoreTag, StockScope, StoreBreakdown } from "@/components/stock-scope";
 import { pool } from "@/db";
 import { formatMoney } from "@/lib/money";
+import { hasPermission, permissions } from "@/modules/auth/permissions";
 import { requireUser } from "@/modules/auth/session";
 import { stockByStore } from "@/modules/stock/breakdown";
 import { stockQuantitySql } from "@/modules/stock/ledger";
@@ -41,9 +42,12 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
   const hasFilters = Boolean(q || category || status || stock);
 
   return <div className="section-gap">
-    <PageHeader eyebrow="Catálogo" title="Produtos" description="Cadastre, edite e acompanhe o saldo dos itens vendidos em cada loja." actions={user.consolidated
-      ? <button type="button" className="btn btn-success" disabled title="Escolha uma loja no seletor: o produto nasce na loja ativa."><Plus size={16}/>Novo produto</button>
-      : <Link className="btn btn-success" href="/admin/products/new"><Plus size={16}/>Novo produto</Link>}/>
+    <PageHeader eyebrow="Catálogo" title="Produtos" description="Cadastre, edite e acompanhe o saldo dos itens vendidos em cada loja." actions={<>
+      {hasPermission(user, permissions.SALES_VIEW) && <Link className="btn btn-ghost" href="/admin/sales?view=products"><BarChart3 size={16}/>Produtos vendidos</Link>}
+      {user.consolidated
+        ? <button type="button" className="btn btn-success" disabled title="Escolha uma loja no seletor: o produto nasce na loja ativa."><Plus size={16}/>Novo produto</button>
+        : <Link className="btn btn-success" href="/admin/products/new"><Plus size={16}/>Novo produto</Link>}
+    </>}/>
 
     <StockScope user={user}/>
 

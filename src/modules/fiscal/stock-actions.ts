@@ -3,6 +3,8 @@ import { revalidatePath } from "next/cache";
 import type { ActionState } from "@/modules/admin/actions";
 import { permissions } from "@/modules/auth/permissions";
 import { requirePermission } from "@/modules/auth/session";
+import { AppError } from "@/lib/errors";
+import { parseMoney } from "@/lib/money";
 import { receiveFiscalInvoiceItems, type FiscalReceiptDecision } from "@/modules/fiscal/stock";
 
 const message = (error: unknown) => error instanceof Error ? error.message : "Não foi possível concluir a operação.";
@@ -20,7 +22,13 @@ export async function fiscalReceiptAction(_: ActionState, form: FormData): Promi
       const action = String(form.get(key)) as FiscalReceiptDecision["action"];
       if (!uuid.test(itemId) || !actions.has(action)) continue;
       const quantity = String(form.get(`quantity_${itemId}`) ?? "").trim();
-      decisions.push({ itemId, action, quantity: quantity ? Number(quantity) : undefined });
+      const price = String(form.get(`price_${itemId}`) ?? "").trim();
+      const active = String(form.get(`active_${itemId}`) ?? "");
+      let salePriceCents: number | undefined;
+      if (price) {
+        try { salePriceCents = parseMoney(price); } catch { throw new AppError(`Preço de venda inválido: "${price}". Use o formato 12,50.`, 422); }
+      }
+      decisions.push({ itemId, action, quantity: quantity ? Number(quantity) : undefined, active: active === "1" ? true : active === "0" ? false : undefined, salePriceCents });
     }
     const result = await receiveFiscalInvoiceItems(invoiceId, decisions, { id: user.id, name: user.name }, String(form.get("observation") ?? ""));
     revalidatePath(`/admin/fiscal/${invoiceId}`);
