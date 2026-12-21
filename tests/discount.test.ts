@@ -37,3 +37,12 @@ describe("desconto do item do PDV", () => {
     expect(discountToBasisPoints(1000, 5000)).toBe(10_000);
   });
 });
+
+describe("valor recebido em dinheiro no PDV", () => {
+  it("vazio vale o valor cobrado; digitado vale o digitado", async () => {
+    const { cashReceivedCents } = await import("@/lib/payment");
+    expect(cashReceivedCents(1500, null)).toBe(1500);
+    expect(cashReceivedCents(1500, 0)).toBe(1500);
+    expect(cashReceivedCents(1500, 2000)).toBe(2000);
+  });
+});

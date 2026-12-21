@@ -108,3 +108,30 @@ export async function updateProduct(id: string, input: ProductInput, userId: str
     throw error;
   } finally { client.release(); }
 }
+
+/** Define o mesmo preço de venda (e, se quiser, ativa ou inativa) para vários produtos de uma vez. Cada produto alterado vai para a auditoria com o antes e o depois. */
+export async function bulkUpdateProducts(ids: string[], change: { salePriceCents?: number; active?: boolean }, userId: string) {
+  const unique = [...new Set(ids)];
+  if (!unique.length) throw new AppError("Selecione pelo menos um produto.", 422);
+  if (unique.length > 300) throw new AppError("Selecione no máximo 300 produtos por vez.", 422);
+  if (change.salePriceCents === undefined && change.active === undefined) throw new AppError("Informe o preço de venda ou a situação para aplicar.", 422);
+  if (change.salePriceCents !== undefined && (!Number.isSafeInteger(change.salePriceCents) || change.salePriceCents < 0 || change.salePriceCents > 2_147_483_647)) throw new AppError("Preço de venda inválido.", 422);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const rows = await client.query<{ id: string; name: string; sale_price_cents: number; active: boolean }>("SELECT id,name,sale_price_cents,active FROM products WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE", [unique]);
+    if (rows.rowCount !== unique.length) throw new AppError("Um ou mais produtos não foram encontrados.", 404);
+    let changed = 0;
+    for (const row of rows.rows) {
+      const price = change.salePriceCents ?? row.sale_price_cents;
+      const active = change.active ?? row.active;
+      if (active && price <= 0) throw new AppError(`Informe o preço de venda de "${row.name}" para deixá-lo ativo.`, 422);
+      if (price === row.sale_price_cents && active === row.active) continue;
+      await client.query("UPDATE products SET sale_price_cents=$1,active=$2,updated_at=now() WHERE id=$3", [price, active, row.id]);
+      await client.query("INSERT INTO audit_logs (user_id,action,entity_type,entity_id,before,after) VALUES ($1,'PRODUCT_BULK_UPDATE','product',$2,$3,$4)", [userId, row.id, JSON.stringify({ salePriceCents: row.sale_price_cents, active: row.active }), JSON.stringify({ salePriceCents: price, active, selected: unique.length })]);
+      changed++;
+    }
+    await client.query("COMMIT");
+    return { selected: unique.length, changed };
+  } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
+}

@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { pool } from "@/db";
 import { AppError } from "@/lib/errors";
 import { isSplittableSealedProduct } from "@/modules/catalog/classification";
+import { splitProductIntoBoosters } from "@/modules/stock/service";
 import { lockStock, setStock, enterStore, productOfActiveStoreSql } from "@/modules/stock/ledger";
 
 type FiscalStockInput = {
@@ -109,7 +110,7 @@ export type FiscalStockEntryResult = { entered: number; alreadyEntered: number; 
 /** O que dá para acertar no produto na hora da entrada: se ele já fica ativo para venda e por quanto. */
 export type FiscalProductSetup = { active?: boolean; salePriceCents?: number };
 
-export type FiscalItemProductPreview = { productId: string; name: string; sku: string; active: boolean; salePriceCents: number; costCents: number };
+export type FiscalItemProductPreview = { productId: string; name: string; sku: string; active: boolean; salePriceCents: number; costCents: number; canSplit: boolean };
 
 /** Produto que cada item da nota vai atualizar (ou nada, se for criar um novo), para a conferência mostrar o preço e a situação atuais. */
 export async function previewFiscalItemProducts(invoiceId: string): Promise<Map<string, FiscalItemProductPreview>> {
@@ -120,9 +121,9 @@ export async function previewFiscalItemProducts(invoiceId: string): Promise<Map<
   for (const item of items.rows) {
     const found = await findExistingProduct(pool, item, item.issuer_cnpj_cpf ?? undefined);
     if (!found) continue;
-    const product = await pool.query<{ id: string; name: string; sku: string; active: boolean; sale_price_cents: number; cost_cents: number }>("SELECT id,name,sku,active,sale_price_cents,cost_cents FROM products WHERE id=$1", [found.id]);
+    const product = await pool.query<{ id: string; name: string; sku: string; active: boolean; sale_price_cents: number; cost_cents: number; can_split: boolean }>("SELECT id,name,sku,active,sale_price_cents,cost_cents,(can_split_into_boosters AND NOT is_loose_booster) can_split FROM products WHERE id=$1", [found.id]);
     const row = product.rows[0];
-    if (row) previews.set(item.id, { productId: row.id, name: row.name, sku: row.sku, active: row.active, salePriceCents: row.sale_price_cents, costCents: row.cost_cents });
+    if (row) previews.set(item.id, { productId: row.id, name: row.name, sku: row.sku, active: row.active, salePriceCents: row.sale_price_cents, costCents: row.cost_cents, canSplit: row.can_split });
   }
   return previews;
 }
@@ -249,8 +250,11 @@ export async function receiveFiscalInvoiceStock(invoiceId: string, actorId?: str
   }
 }
 
-export type FiscalReceiptDecision = { itemId: string; action: "RECEIVED" | "MISSING" | "SKIPPED"; quantity?: number; active?: boolean; salePriceCents?: number };
-export type FiscalReceiptResult = FiscalStockEntryResult & { missing: number; skipped: number };
+export type FiscalReceiptDecision = { itemId: string; action: "RECEIVED" | "MISSING" | "SKIPPED"; quantity?: number; active?: boolean; salePriceCents?: number;
+  /** Abre o que chegou em boosters avulsos logo depois da entrada (mesma regra da abertura em Estoque). */
+  split?: { boostersPerSource: number; outputName: string; outputSalePriceCents: number };
+};
+export type FiscalReceiptResult = FiscalStockEntryResult & { missing: number; skipped: number; split: number; splitErrors: string[] };
 
 /** Conferência de recebimento: lança só o que chegou, registra faltas e dispensa itens que não entram no estoque. */
 export async function receiveFiscalInvoiceItems(invoiceId: string, decisions: FiscalReceiptDecision[], actor: { id: string; name: string }, observation?: string): Promise<FiscalReceiptResult> {
@@ -269,7 +273,8 @@ export async function receiveFiscalInvoiceItems(invoiceId: string, decisions: Fi
     const input = stockInput(invoiceId, note, actor.id);
     const when = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" }).format(new Date());
     const comment = observation?.trim().slice(0, 300);
-    const result: FiscalReceiptResult = { entered: 0, alreadyEntered: 0, errors: 0, missing: 0, skipped: 0 };
+    const result: FiscalReceiptResult = { entered: 0, alreadyEntered: 0, errors: 0, missing: 0, skipped: 0, split: 0, splitErrors: [] };
+    const toSplit: { itemId: string; description: string; quantity: number; split: NonNullable<FiscalReceiptDecision["split"]> }[] = [];
     for (const item of rows.rows) {
       const decision = unique.get(item.id)!;
       if (item.stock_imported_at && !item.stock_reversed_at) { result.alreadyEntered++; continue; }
@@ -279,7 +284,7 @@ export async function receiveFiscalInvoiceItems(invoiceId: string, decisions: Fi
         if (!Number.isInteger(received) || received <= 0) throw new AppError(`Informe uma quantidade recebida válida para "${item.description}".`, 422);
         if (received > invoiced) throw new AppError(`A quantidade recebida de "${item.description}" não pode ser maior que a da nota (${invoiced}).`, 422);
         const outcome = await enterFiscalItem(client, item, input, received, { active: decision.active, salePriceCents: decision.salePriceCents });
-        if (outcome === "entered") result.entered++;
+        if (outcome === "entered") { result.entered++; if (decision.split) toSplit.push({ itemId: item.id, description: item.description, quantity: received, split: decision.split }); }
         else if (outcome === "already") result.alreadyEntered++;
         else result.errors++;
         continue;
@@ -291,9 +296,20 @@ export async function receiveFiscalInvoiceItems(invoiceId: string, decisions: Fi
       if (decision.action === "MISSING") result.missing++; else result.skipped++;
     }
     await client.query("COMMIT");
+    // A abertura em boosters é uma operação própria do estoque: roda depois que a entrada foi gravada, e um erro nela não desfaz a entrada.
+    for (const job of toSplit) {
+      try {
+        const source = (await client.query<{ product_id: string }>("SELECT product_id FROM fiscal_invoice_items WHERE id=$1", [job.itemId])).rows[0]?.product_id;
+        if (!source) throw new AppError("Produto da entrada não encontrado.", 404);
+        await splitProductIntoBoosters({ sourceProductId: source, outputProductName: job.split.outputName, sourceQuantity: job.quantity, boostersPerSource: job.split.boostersPerSource, outputSalePriceCents: job.split.outputSalePriceCents }, actor.id);
+        result.split++;
+      } catch (error) {
+        result.splitErrors.push(`"${job.description}": ${error instanceof Error ? error.message : "não foi possível abrir em boosters."}`);
+      }
+    }
     return result;
   } catch (error) {
-    await client.query("ROLLBACK");
+    await client.query("ROLLBACK").catch(() => undefined);
     throw error;
   } finally {
     client.release();

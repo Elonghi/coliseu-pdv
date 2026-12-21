@@ -52,3 +52,30 @@ export async function adjustPlayerCredit(playerId: string, amountCents: number, 
     return movement;
   } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
 }
+
+const REMOVED_PLAYER_NAME = "Cliente excluído";
+const REMOVED_PLAYER_NOTE = "Reservado: guarda o histórico das comandas dos cadastros provisórios excluídos.";
+
+/** Exclui um cadastro provisório (criado ao abrir uma comanda só com o nome). O histórico das comandas dele continua: as aberturas passam a
+ * apontar para o cadastro reservado "Cliente excluído". Não exclui quem tem comanda aberta, saldo, crédito usado ou conta financeira. */
+export async function deleteProvisionalPlayer(playerId: string, userId: string) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const player = (await client.query<{ id: string; name: string; phone: string | null; provisional: boolean; credit_balance_cents: number }>("SELECT id,name,phone,provisional,credit_balance_cents FROM players WHERE id=$1 FOR UPDATE", [playerId])).rows[0];
+    if (!player) throw new AppError("Jogador não encontrado.", 404);
+    if (!player.provisional) throw new AppError("Só dá para excluir cadastro provisório (criado pela comanda). Jogador completo pode ser inativado.", 409, "PLAYER_NOT_PROVISIONAL");
+    if (player.credit_balance_cents !== 0) throw new AppError("Este cadastro tem saldo de crédito ou dívida e não pode ser excluído.", 409, "PLAYER_HAS_BALANCE");
+    const open = await client.query("SELECT 1 FROM comanda_sessions WHERE player_id=$1 AND status='OPEN' LIMIT 1", [playerId]);
+    if (open.rowCount) throw new AppError("Este cliente está com uma comanda aberta. Cobre ou cancele a comanda antes de excluir.", 409, "PLAYER_OPEN_COMANDA");
+    const used = await client.query(`SELECT 1 FROM payments WHERE player_id=$1 UNION ALL SELECT 1 FROM player_credit_movements WHERE player_id=$1 UNION ALL SELECT 1 FROM financial_accounts WHERE player_id=$1 LIMIT 1`, [playerId]);
+    if (used.rowCount) throw new AppError("Este cadastro já tem crédito, pagamento futuro ou conta financeira e não pode ser excluído.", 409, "PLAYER_HAS_FINANCE");
+    let placeholder = (await client.query<{ id: string }>("SELECT id FROM players WHERE name=$1 AND notes=$2 AND store_id IS NULL AND NOT provisional AND NOT active LIMIT 1", [REMOVED_PLAYER_NAME, REMOVED_PLAYER_NOTE])).rows[0]?.id;
+    if (!placeholder) placeholder = (await client.query<{ id: string }>("INSERT INTO players (name,notes,active,provisional) VALUES ($1,$2,false,false) RETURNING id", [REMOVED_PLAYER_NAME, REMOVED_PLAYER_NOTE])).rows[0].id;
+    const moved = await client.query("UPDATE comanda_sessions SET player_id=$1,updated_at=now() WHERE player_id=$2", [placeholder, playerId]);
+    await client.query("DELETE FROM players WHERE id=$1", [playerId]);
+    await client.query("INSERT INTO audit_logs (user_id,action,entity_type,entity_id,before,after) VALUES ($1,'PLAYER_DELETE','player',$2,$3,$4)", [userId, playerId, JSON.stringify({ name: player.name, phone: player.phone, provisional: true }), JSON.stringify({ comandaSessionsMoved: moved.rowCount })]);
+    await client.query("COMMIT");
+    return { name: player.name, sessions: moved.rowCount ?? 0 };
+  } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
+}

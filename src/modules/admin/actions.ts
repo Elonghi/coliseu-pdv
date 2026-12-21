@@ -8,11 +8,11 @@ import { formatMoney, parseMoney } from "@/lib/money";
 import { requirePermission, requireUser } from "@/modules/auth/session";
 import { attachUserToAccount, ownerProtectionError } from "@/modules/auth/stores";
 import { permissionOptions, permissions } from "@/modules/auth/permissions";
-import { createProduct, updateProduct, type ProductInput } from "@/modules/catalog/service";
+import { bulkUpdateProducts, createProduct, updateProduct, type ProductInput } from "@/modules/catalog/service";
 import { removeImage, saveProductImage } from "@/modules/catalog/storage";
 import { cancelSale } from "@/modules/sales/service";
 import { adjustStock, splitProductIntoBoosters } from "@/modules/stock/service";
-import { adjustPlayerCredit, createPlayer, updatePlayer } from "@/modules/players/service";
+import { adjustPlayerCredit, createPlayer, deleteProvisionalPlayer, updatePlayer } from "@/modules/players/service";
 import { syncSefazDfe } from "@/modules/fiscal/service";
 import { receiveFiscalInvoiceStock } from "@/modules/fiscal/stock";
 import { settleFinancialInstallment } from "@/modules/finance/service";
@@ -219,5 +219,29 @@ export async function fiscalStockEntryAction(_: ActionState, form: FormData): Pr
     if (result.errors) return { error: `${result.entered} item(ns) recebido(s), mas ${result.errors} item(ns) precisam de revisão. Consulte a situação de cada item abaixo.` };
     if (!result.entered) return { ok: "Todos os itens desta nota já haviam sido lançados no estoque." };
     return { ok: `${result.entered} item(ns) lançado(s) no estoque. Custos e saldos foram atualizados.` };
+  } catch (error) { return { error: message(error) }; }
+}
+
+/** Preço de venda (e situação) igual para os produtos marcados na lista de Produtos. */
+export async function bulkProductsAction(_: ActionState, form: FormData): Promise<ActionState> {
+  try {
+    const user = await requirePermission(permissions.CATALOG_MANAGE);
+    const ids = form.getAll("ids").map(String).filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+    const price = String(form.get("price") ?? "").trim();
+    const status = String(form.get("status") ?? "");
+    let salePriceCents: number | undefined;
+    if (price) { try { salePriceCents = parseMoney(price); } catch { throw new AppError(`Preço de venda inválido: "${price}". Use o formato 12,50.`, 422); } }
+    const result = await bulkUpdateProducts(ids, { salePriceCents, active: status === "active" ? true : status === "inactive" ? false : undefined }, user.id);
+    revalidatePath("/admin/products");
+    return { ok: result.changed ? `${result.changed} de ${result.selected} produto(s) atualizado(s).` : `Os ${result.selected} produto(s) já estavam assim.` };
+  } catch (error) { return { error: message(error) }; }
+}
+
+export async function deleteProvisionalPlayerAction(_: ActionState, form: FormData): Promise<ActionState> {
+  try {
+    const user = await requirePermission(permissions.PLAYERS_MANAGE);
+    const result = await deleteProvisionalPlayer(String(form.get("playerId") ?? ""), user.id);
+    revalidatePath("/admin/players"); revalidatePath("/admin/comandas", "layout");
+    return { ok: `Cadastro provisório de ${result.name} excluído.` };
   } catch (error) { return { error: message(error) }; }
 }

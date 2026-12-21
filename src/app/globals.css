@@ -718,3 +718,7 @@ body:has(dialog[open]) { overflow: hidden; }
 .table-wrap details summary { cursor: pointer; font-weight: 700; color: var(--ink-soft); }
 .history-items { margin: .4rem 0 0; padding: 0; list-style: none; display: grid; gap: .25rem; min-width: 12rem; }
 .history-items li { display: flex; justify-content: space-between; gap: 1rem; font-size: .85rem; }
+.receipt-split { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .9rem; }
+.bulk-bar { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem 1rem; padding: .8rem 1rem; border-bottom: 1px solid var(--line); background: var(--surface-soft); }
+.bulk-bar > p { flex: 1 1 18rem; margin: 0; }
+.col-check { width: 2.2rem; }

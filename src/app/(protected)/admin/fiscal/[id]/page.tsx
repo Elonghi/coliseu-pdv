@@ -13,6 +13,7 @@ import { requirePermission } from "@/modules/auth/session";
 import { fiscalDirection, fiscalDirectionLabel } from "@/modules/fiscal/direction";
 import { previewFiscalDuplicates, type PayableStatus } from "@/modules/fiscal/launch";
 import { confirmFiscalLaunchAction, dismissFiscalLaunchAction } from "@/modules/fiscal/launch-actions";
+import { isSplittableSealedProduct } from "@/modules/catalog/classification";
 import { fiscalItemMark, previewFiscalItemProducts, type FiscalItemProductPreview } from "@/modules/fiscal/stock";
 import { fiscalReceiptAction } from "@/modules/fiscal/stock-actions";
 
@@ -135,6 +136,7 @@ export default async function FiscalInvoicePage({ params }: { params: Promise<{ 
                 unit: item.unit ?? "",
                 initial: stateOf(item) === "missing" ? "MISSING" : stateOf(item) === "skipped" ? "SKIPPED" : "RECEIVED",
                 costCents: unitCost(item) === null ? null : Math.round(unitCost(item)!),
+                canSplit: previews.get(item.id) ? previews.get(item.id)!.canSplit : isSplittableSealedProduct(item.description),
                 existing: previews.get(item.id) ? { name: previews.get(item.id)!.name, active: previews.get(item.id)!.active, salePriceCents: previews.get(item.id)!.salePriceCents, costCents: previews.get(item.id)!.costCents } : null,
               }))}/>
               <label className="label">Observação da conferência (opcional)<input className="field" name="observation" maxLength={300} placeholder="Ex.: faltou 1 caixa; fornecedor envia na próxima semana"/></label>

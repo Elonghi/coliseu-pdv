@@ -2,7 +2,10 @@
 /* eslint-disable @next/next/no-img-element */
 import Link from "next/link";
 import { BarChart3, Package, PackageSearch, Pencil, Plus } from "lucide-react";
+import { ActionForm } from "@/components/action-form";
 import { FilterBar, SearchField } from "@/components/filter-bar";
+import { SelectAll } from "@/components/select-all";
+import { bulkProductsAction } from "@/modules/admin/actions";
 import { Badge, EmptyState, Pagination, PageHeader } from "@/components/ui";
 import { ProductStoreTag, StockScope, StoreBreakdown } from "@/components/stock-scope";
 import { pool } from "@/db";
@@ -60,9 +63,16 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
 
     <section className="card">
       <div className="panel-head"><h2 className="panel-title">{total} produto(s)</h2></div>
-      {products.rowCount ? <div className="table-wrap"><table>
-        <thead><tr><th>Produto</th><th>Categoria</th><th className="num">Preço</th><th className="num">Estoque</th><th>Status</th><th className="col-actions"><span className="sr-only">Ações</span></th></tr></thead>
+      {products.rowCount ? <ActionForm action={bulkProductsAction} submitLabel="Aplicar aos selecionados" className="grid gap-3">
+        <div className="bulk-bar" data-testid="bulk-bar">
+          <p className="panel-desc">Marque os produtos e defina o mesmo preço de venda para todos de uma vez (útil quando vários custam igual).</p>
+          <label className="label">Preço de venda (R$)<input className="field" name="price" inputMode="decimal" placeholder="Ex.: 12,50"/></label>
+          <label className="label">Situação<select className="field" name="status" defaultValue=""><option value="">Manter</option><option value="active">Ativar</option><option value="inactive">Inativar</option></select></label>
+        </div>
+      <div className="table-wrap"><table>
+        <thead><tr><th className="col-check"><SelectAll name="ids" label="Marcar todos os produtos da página"/></th><th>Produto</th><th>Categoria</th><th className="num">Preço</th><th className="num">Estoque</th><th>Status</th><th className="col-actions"><span className="sr-only">Ações</span></th></tr></thead>
         <tbody>{products.rows.map((product) => <tr key={product.id}>
+          <td className="col-check"><input type="checkbox" name="ids" value={product.id} aria-label={`Selecionar ${product.name}`}/></td>
           <td className="cell-wrap"><div className="flex items-center gap-3">
             {product.image_key ? <img src={`/api/uploads/${product.image_key}`} alt="" className="thumb"/> : <span className="thumb thumb-empty"><Package size={18}/></span>}
             <span className="cell-main"><Link className="link-row" href={`/admin/products/${product.id}`}>{product.name}</Link><small>{product.sku}</small><ProductStoreTag storeId={product.store_id} stores={user.stores} showStore={user.consolidated}/></span>
@@ -73,7 +83,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
           <td><Badge tone={product.active ? "ok" : "neutral"} dot>{product.active ? "Ativo" : "Inativo"}</Badge></td>
           <td className="col-actions"><Link className="btn btn-ghost btn-sm" href={`/admin/products/${product.id}`}><Pencil size={14}/>Editar</Link></td>
         </tr>)}</tbody>
-      </table></div> : <EmptyState icon={PackageSearch} title="Nenhum produto encontrado" description={hasFilters ? "Nenhum item corresponde aos filtros aplicados." : "Cadastre o primeiro produto para começar a vender."} action={hasFilters ? <Link className="btn btn-ghost btn-sm" href="/admin/products">Limpar filtros</Link> : <Link className="btn btn-success btn-sm" href="/admin/products/new">Novo produto</Link>}/>}
+      </table></div></ActionForm> : <EmptyState icon={PackageSearch} title="Nenhum produto encontrado" description={hasFilters ? "Nenhum item corresponde aos filtros aplicados." : "Cadastre o primeiro produto para começar a vender."} action={hasFilters ? <Link className="btn btn-ghost btn-sm" href="/admin/products">Limpar filtros</Link> : <Link className="btn btn-success btn-sm" href="/admin/products/new">Novo produto</Link>}/>}
     </section>
     <Pagination pathname="/admin/products" query={query} page={page} perPage={PAGE_SIZE} total={total}/>
   </div>;

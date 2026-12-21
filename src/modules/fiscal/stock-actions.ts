@@ -28,7 +28,14 @@ export async function fiscalReceiptAction(_: ActionState, form: FormData): Promi
       if (price) {
         try { salePriceCents = parseMoney(price); } catch { throw new AppError(`Preço de venda inválido: "${price}". Use o formato 12,50.`, 422); }
       }
-      decisions.push({ itemId, action, quantity: quantity ? Number(quantity) : undefined, active: active === "1" ? true : active === "0" ? false : undefined, salePriceCents });
+      let split: FiscalReceiptDecision["split"];
+      if (String(form.get(`split_${itemId}`) ?? "") === "1") {
+        const boosterPrice = String(form.get(`boosterPrice_${itemId}`) ?? "").trim();
+        let outputSalePriceCents = 0;
+        try { outputSalePriceCents = parseMoney(boosterPrice); } catch { throw new AppError(`Preço do booster inválido: "${boosterPrice}". Use o formato 12,50.`, 422); }
+        split = { boostersPerSource: Number(String(form.get(`perbox_${itemId}`) ?? "")), outputName: String(form.get(`boosterName_${itemId}`) ?? ""), outputSalePriceCents };
+      }
+      decisions.push({ itemId, action, quantity: quantity ? Number(quantity) : undefined, active: active === "1" ? true : active === "0" ? false : undefined, salePriceCents, split });
     }
     const result = await receiveFiscalInvoiceItems(invoiceId, decisions, { id: user.id, name: user.name }, String(form.get("observation") ?? ""));
     revalidatePath(`/admin/fiscal/${invoiceId}`);
@@ -40,7 +47,9 @@ export async function fiscalReceiptAction(_: ActionState, form: FormData): Promi
       result.missing ? `${result.missing} com falta registrada` : null,
       result.skipped ? `${result.skipped} fora do estoque` : null,
       result.alreadyEntered ? `${result.alreadyEntered} já estava(m) lançado(s)` : null,
+      result.split ? `${result.split} aberto(s) em boosters` : null,
     ].filter(Boolean);
+    if (result.splitErrors.length) return { error: `${parts.join(", ")}. Mas não abri em boosters: ${result.splitErrors.join(" | ")} Abra pelo Estoque.` };
     if (result.errors) return { error: `${parts.join(", ") || "Nenhum item lançado"}, mas ${result.errors} item(ns) precisam de revisão. Consulte a situação de cada item na tabela.` };
     return { ok: `${parts.join(" · ")}.` };
   } catch (error) { return { error: message(error) }; }

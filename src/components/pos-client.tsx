@@ -12,6 +12,7 @@ import { useBarcodeScanner, type ReadSource } from "@/components/use-barcode-sca
 import { DiscountField } from "@/components/pos-discount";
 import { discountPayload, itemDiscountCents, type ItemDiscount } from "@/lib/discount";
 import { formatMoney } from "@/lib/money";
+import { cashReceivedCents } from "@/lib/payment";
 import { comandaItemKey, looksLikeBarcode, mergeComandaItems, type LaunchResult, type ScanComanda, type ScanComandaItem, type ScanProduct, type ScanResult } from "@/lib/scan";
 
 type Product=ScanProduct;
@@ -191,7 +192,7 @@ export function PosClient({methods,userName,isAdmin,comanda:initialComanda,coman
     setError("");setNotice(null);
     if(needsPlayer&&!selectedPlayer){setError("Selecione o jogador para crédito ou pagamento futuro.");return}
     if(usesFuture&&!futureDueDate){setError("Informe o vencimento do pagamento futuro.");return}
-    const payments=methods.map(method=>{const special=["PLAYER_CREDIT","FUTURE"].includes(method.code);return {methodCode:method.code,amountAppliedCents:moneyInput(paymentValues[method.code]??""),amountReceivedCents:method.code==="CASH"&&paymentValues[method.code]?moneyInput(cashReceived):undefined,playerId:special?selectedPlayer?.id:undefined,dueDate:method.code==="FUTURE"?futureDueDate:undefined}}).filter(payment=>payment.amountAppliedCents>0);
+    const payments=methods.map(method=>{const special=["PLAYER_CREDIT","FUTURE"].includes(method.code);return {methodCode:method.code,amountAppliedCents:moneyInput(paymentValues[method.code]??""),amountReceivedCents:method.code==="CASH"&&paymentValues[method.code]?cashReceivedCents(moneyInput(paymentValues[method.code]??""),cashReceived.trim()?moneyInput(cashReceived):null):undefined,playerId:special?selectedPlayer?.id:undefined,dueDate:method.code==="FUTURE"?futureDueDate:undefined}}).filter(payment=>payment.amountAppliedCents>0);
     if(payments.reduce((sum,payment)=>sum+payment.amountAppliedCents,0)!==total){setError("A soma dos pagamentos deve ser igual ao total.");return}
     setLoading(true);
     try{const response=await fetch("/api/sales",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({items:cart.map(item=>({productId:item.id,quantity:item.quantity,...discountPayload(item.salePriceCents*item.quantity,item.maxDiscountBps,item)})),payments,comandaSessionId:comanda?.sessionId})});const body=await response.json();if(!response.ok)throw new Error(body.error);setSuccess({id:body.id,number:body.number,totalCents:body.totalCents,complete:comanda?.player.provisional?{id:comanda.player.id,name:comanda.player.name,phone:comanda.player.phone,email:comanda.player.email}:undefined});setCart([]);setPaymentValues({});setCashReceived("");setSelectedPlayer(null);setCheckout(false)}catch(cause){setError(cause instanceof Error?cause.message:"Falha ao finalizar venda.")}finally{setLoading(false)}

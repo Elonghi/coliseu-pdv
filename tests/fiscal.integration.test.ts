@@ -233,7 +233,7 @@ suite("sincronização fiscal com PostgreSQL", () => {
     it("lança só a quantidade que chegou mantendo o custo unitário da nota", async () => {
       await importFiscalXmlBatch([{ name: "nota-123.xml", xml: fullXml }], undefined, config);
       const result = await receiveFiscalInvoiceItems(await invoiceId(), [{ itemId: await itemId(), action: "RECEIVED", quantity: 1 }], await actor());
-      expect(result).toEqual({ entered: 1, alreadyEntered: 0, errors: 0, missing: 0, skipped: 0 });
+      expect(result).toEqual({ entered: 1, alreadyEntered: 0, errors: 0, missing: 0, skipped: 0, split: 0, splitErrors: [] });
       expect((await pool.query("SELECT stock_quantity,cost_cents FROM products")).rows[0]).toMatchObject({ stock_quantity: 1, cost_cents: 61728 });
       expect((await pool.query("SELECT quantity_delta,notes FROM stock_movements")).rows[0]).toMatchObject({ quantity_delta: 1, notes: expect.stringContaining("recebidas 1 de 2") });
       const again = await receiveFiscalInvoiceItems(await invoiceId(), [{ itemId: await itemId(), action: "RECEIVED", quantity: 2 }], await actor());
@@ -281,7 +281,7 @@ suite("sincronização fiscal com PostgreSQL", () => {
       const product = (await pool.query("INSERT INTO products(sku,barcode,name,category_id,unit_id,cost_cents,sale_price_cents,stock_quantity,minimum_stock,active) VALUES ('EXISTENTE','7891234567890','Produto existente',$1,$2,500,1000,10,1,false) RETURNING id", [category.id, unit.id])).rows[0];
       await importFiscalXmlBatch([{ name: "ean.xml", xml: fullXml.replace("SEM GTIN", "7891234567890") }], undefined, config);
       const preview = await previewFiscalItemProducts(await invoiceId());
-      expect([...preview.values()]).toEqual([{ productId: product.id, name: "Produto existente", sku: "EXISTENTE", active: false, salePriceCents: 1000, costCents: 500 }]);
+      expect([...preview.values()]).toEqual([{ productId: product.id, name: "Produto existente", sku: "EXISTENTE", active: false, salePriceCents: 1000, costCents: 500, canSplit: false }]);
       await receiveFiscalInvoiceItems(await invoiceId(), [{ itemId: await itemId(), action: "RECEIVED", salePriceCents: 1500 }], await actor());
       expect((await pool.query("SELECT active,sale_price_cents,stock_quantity FROM products WHERE id=$1", [product.id])).rows[0]).toEqual({ active: false, sale_price_cents: 1500, stock_quantity: 12 });
     });
@@ -301,6 +301,28 @@ suite("sincronização fiscal com PostgreSQL", () => {
       await expect(receiveFiscalInvoiceItems(await invoiceId(), [{ itemId: await itemId(), action: "RECEIVED", active: true, salePriceCents: 0 }], await actor())).rejects.toThrow(/preço de venda/);
       expect((await pool.query("SELECT count(*)::int total FROM stock_movements")).rows[0].total).toBe(0);
       expect((await pool.query("SELECT count(*)::int total FROM products")).rows[0].total).toBe(0);
+    });
+
+    it("abre em boosters o que chegou, na própria entrada, e um erro na abertura não desfaz a entrada", async () => {
+      await importFiscalXmlBatch([{ name: "nota-123.xml", xml: fullXml }], undefined, config);
+      const user = await actor();
+      const result = await receiveFiscalInvoiceItems(await invoiceId(), [{ itemId: await itemId(), action: "RECEIVED", quantity: 1, split: { boostersPerSource: 36, outputName: "Booster Magic avulso", outputSalePriceCents: 2500 } }], user);
+      expect(result).toMatchObject({ entered: 1, split: 1, splitErrors: [] });
+      expect((await pool.query("SELECT name,stock_quantity,sale_price_cents,is_loose_booster,active FROM products ORDER BY is_loose_booster")).rows).toEqual([
+        { name: "Display de boosters Magic", stock_quantity: 0, sale_price_cents: 61728, is_loose_booster: false, active: false },
+        { name: "Booster Magic avulso", stock_quantity: 36, sale_price_cents: 2500, is_loose_booster: true, active: true },
+      ]);
+      expect((await pool.query("SELECT count(*)::int total FROM audit_logs WHERE action='PRODUCT_SPLIT'")).rows[0].total).toBe(1);
+      // segunda nota: abertura inválida (1 booster por unidade) é avisada, mas a entrada fica
+      const other = fullXml.replaceAll(accessKey, "35261012345678000123550010000001241000001240").replace("<nNF>123</nNF>", "<nNF>124</nNF>");
+      await importFiscalXmlBatch([{ name: "outra.xml", xml: other }], undefined, config);
+      const second = (await pool.query<{ id: string }>("SELECT id FROM fiscal_invoices WHERE number='124'")).rows[0].id;
+      const item = (await pool.query<{ id: string }>("SELECT id FROM fiscal_invoice_items WHERE invoice_id=$1", [second])).rows[0].id;
+      const failed = await receiveFiscalInvoiceItems(second, [{ itemId: item, action: "RECEIVED", split: { boostersPerSource: 1, outputName: "Booster Magic avulso", outputSalePriceCents: 2500 } }], user);
+      expect(failed.entered).toBe(1);
+      expect(failed.split).toBe(0);
+      expect(failed.splitErrors[0]).toMatch(/pelo menos 2 boosters/);
+      expect((await pool.query("SELECT stock_quantity FROM products WHERE is_loose_booster=false")).rows[0].stock_quantity).toBe(2);
     });
 
     it("recusa quantidade acima da nota e itens de outra nota sem alterar o estoque", async () => {

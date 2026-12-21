@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { HandCoins, History, Pencil, Plus, UserRound, Users } from "lucide-react";
+import { HandCoins, History, Pencil, Plus, Trash2, UserRound, Users } from "lucide-react";
 import { ActionForm } from "@/components/action-form";
 import { FilterBar, SearchField } from "@/components/filter-bar";
 import { MaskedInput } from "@/components/masked-input";
@@ -8,13 +8,13 @@ import { Badge, Chips, DateTimeCell, EmptyState, PageHeader, StatCard, Tabs } fr
 import { pool } from "@/db";
 import { formatMoney } from "@/lib/money";
 import { queryHref } from "@/lib/query-string";
-import { playerAction, playerCreditAction } from "@/modules/admin/actions";
+import { deleteProvisionalPlayerAction, playerAction, playerCreditAction } from "@/modules/admin/actions";
 
 export const dynamic = "force-dynamic";
 const PLAYER_LIMIT = 200;
 const movementLabel = (value: string) => ({ MANUAL: "Ajuste manual", SALE_CREDIT: "Crédito usado no PDV", FUTURE_CHARGE: "Pagamento futuro", FUTURE_PAYMENT: "Recebimento", SALE_REVERSAL: "Estorno de venda" }[value] ?? value);
 
-type Player = { id: string; name: string; email: string | null; phone: string | null; notes: string | null; credit_balance_cents: number; active: boolean };
+type Player = { id: string; name: string; email: string | null; phone: string | null; notes: string | null; credit_balance_cents: number; active: boolean; provisional: boolean };
 
 function PlayerFields({ player }: { player?: Player }) {
   return <>
@@ -37,7 +37,7 @@ export default async function PlayersPage({ searchParams }: { searchParams: Prom
 
   const [totals, players, movements] = await Promise.all([
     pool.query<{ total: number; active_count: number; credit_cents: number; debt_cents: number }>("SELECT count(*)::int total,count(*) FILTER (WHERE active)::int active_count,COALESCE(sum(credit_balance_cents) FILTER (WHERE active AND credit_balance_cents>0),0)::float8 credit_cents,ABS(COALESCE(sum(credit_balance_cents) FILTER (WHERE active AND credit_balance_cents<0),0))::float8 debt_cents FROM players"),
-    tab === "jogadores" ? pool.query<Player>(`SELECT id,name,email,phone,notes,credit_balance_cents,active FROM players
+    tab === "jogadores" ? pool.query<Player>(`SELECT id,name,email,phone,notes,credit_balance_cents,active,provisional FROM players
       WHERE ($1='' OR name ILIKE $2 OR COALESCE(email,'') ILIKE $2 OR COALESCE(phone,'') ILIKE $2)
         AND ($3='' OR ($3='credit' AND credit_balance_cents>0) OR ($3='debt' AND credit_balance_cents<0))
         AND ($4='' OR ($4='active' AND active) OR ($4='inactive' AND NOT active))
@@ -83,7 +83,7 @@ export default async function PlayersPage({ searchParams }: { searchParams: Prom
         {players.rowCount ? <div className="table-wrap"><table>
           <thead><tr><th>Jogador</th><th>Contato</th><th className="num">Saldo</th><th>Status</th><th className="col-actions"><span className="sr-only">Ações</span></th></tr></thead>
           <tbody>{players.rows.map((player) => <tr key={player.id}>
-            <td className="cell-wrap"><span className="cell-main"><b>{player.name}</b>{player.notes && <small>{player.notes}</small>}</span></td>
+            <td className="cell-wrap"><span className="cell-main"><b>{player.name}{player.provisional && <> <Badge tone="info">Provisório</Badge></>}</b>{player.notes && <small>{player.notes}</small>}</span></td>
             <td className="cell-wrap"><span className="cell-main"><span>{player.email || <span className="muted">Sem e-mail</span>}</span><small>{player.phone || "Sem telefone"}</small></span></td>
             <td className="num"><span className="cell-main"><b className={player.credit_balance_cents < 0 ? "neg" : player.credit_balance_cents > 0 ? "pos" : ""}>{formatMoney(player.credit_balance_cents)}</b><small>{player.credit_balance_cents < 0 ? "em dívida" : player.credit_balance_cents > 0 ? "a favor" : "sem saldo"}</small></span></td>
             <td><Badge tone={player.active ? "ok" : "neutral"} dot>{player.active ? "Ativo" : "Inativo"}</Badge></td>
@@ -96,6 +96,12 @@ export default async function PlayersPage({ searchParams }: { searchParams: Prom
                   <label className="label">Motivo<input className="field" name="reason" required placeholder="Ex.: pré-pagamento, ajuste de torneio"/></label>
                 </ActionForm>
               </Modal>
+              {player.provisional && <Modal trigger={<><Trash2 size={14}/>Excluir</>} triggerClassName="btn btn-ghost btn-sm" size="sm" title="Excluir cadastro provisório" description={player.name}>
+                <ActionForm action={deleteProvisionalPlayerAction} submitLabel="Excluir cadastro" submitVariant="danger" className="grid gap-4">
+                  <input type="hidden" name="playerId" value={player.id}/>
+                  <p className="field-hint">Exclui o cadastro criado pela comanda. O histórico das comandas dele continua, como “Cliente excluído”. Não dá para excluir quem está com comanda aberta ou tem crédito, pagamento futuro ou conta financeira. Fica registrado na auditoria.</p>
+                </ActionForm>
+              </Modal>}
               <Modal trigger={<><Pencil size={14}/>Editar</>} triggerClassName="btn btn-ghost btn-sm" title="Editar jogador" description={player.name}>
                 <ActionForm action={playerAction} className="grid gap-4 sm:grid-cols-2"><PlayerFields player={player}/></ActionForm>
               </Modal>

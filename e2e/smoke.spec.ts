@@ -1384,6 +1384,54 @@ test.describe.serial("fluxos essenciais", () => {
     await expect(sold).toHaveCount(1);
   });
 
+  test("produtos: define o mesmo preço para vários de uma vez; jogador provisório mostra a exclusão e protege quem está com comanda aberta", async ({ page }) => {
+    test.setTimeout(150_000);
+    const stamp = String(Date.now()).slice(-9);
+    const number = 2000 + Math.floor(Math.random() * 7000);
+    await login(page, adminEmail, seedPassword);
+    for (const letter of ["A", "B"]) {
+      await page.goto("/admin/products/new");
+      await page.getByLabel("SKU").fill(`LOTE-${stamp}-${letter}`);
+      await page.getByLabel("Nome", { exact: true }).fill(`Lote ${stamp} ${letter}`);
+      await page.getByLabel("Venda (R$)").fill("5,00");
+      await page.getByRole("button", { name: "Criar produto" }).click();
+      await expect(page).toHaveURL(/\/admin\/products\/[0-9a-f-]{36}$/);
+    }
+    await page.goto(`/admin/products?q=${encodeURIComponent(`Lote ${stamp}`)}`);
+    const rows = page.locator("tbody tr");
+    await expect(rows).toHaveCount(2);
+    await page.getByLabel("Marcar todos os produtos da página").check();
+    await page.getByLabel("Preço de venda (R$)").fill("12,50");
+    await page.getByRole("button", { name: "Aplicar aos selecionados" }).click();
+    await expect(page.getByText("2 de 2 produto(s) atualizado(s).")).toBeVisible();
+    await expect(rows.nth(0)).toContainText(/12,50/);
+    await expect(rows.nth(1)).toContainText(/12,50/);
+    // sem marcar nada, não aplica
+    await page.getByLabel("Marcar todos os produtos da página").uncheck();
+    await page.getByLabel("Preço de venda (R$)").fill("99,00");
+    await page.getByRole("button", { name: "Aplicar aos selecionados" }).click();
+    await expect(page.getByText("Selecione pelo menos um produto.")).toBeVisible();
+
+    // cadastro provisório criado pela comanda
+    await page.goto("/admin/comandas/cadastro");
+    await page.getByLabel("Da comanda número").fill(String(number));
+    await page.getByRole("button", { name: "Cadastrar", exact: true }).click();
+    await expect(page.getByText("1 comanda(s) cadastrada(s).")).toBeVisible();
+    await page.goto("/admin/comandas");
+    await page.locator(".comanda-card.is-free").filter({ has: page.locator(".comanda-number", { hasText: new RegExp(`^${number}$`) }) }).getByRole("button", { name: "Abrir" }).click();
+    await page.getByRole("tab", { name: "Cadastro provisório" }).click();
+    await page.getByLabel("Nome do cliente").fill(`Provisório ${stamp}`);
+    await page.getByRole("button", { name: "Abrir comanda" }).click();
+    await expect(page).toHaveURL(/\/admin\/comandas\/[0-9a-f-]{36}$/);
+    await page.goto(`/admin/players?q=${encodeURIComponent(`Provisório ${stamp}`)}`);
+    const player = page.locator("tbody tr", { hasText: `Provisório ${stamp}` });
+    await expect(player).toContainText("Provisório");
+    await player.getByRole("button", { name: "Excluir" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Excluir cadastro" }).click();
+    await expect(page.getByRole("dialog")).toContainText("comanda aberta");
+    await expect(player).toBeVisible();
+  });
+
   test("o administrador do sistema criado pelo script, sem lojista, entra direto no painel do sistema", async ({ page }) => {
     test.skip(!process.env.DATABASE_URL, "precisa acessar o banco para criar o usuário pelo script");
     const email = `sistema-${Date.now()}@e2e.test`;
