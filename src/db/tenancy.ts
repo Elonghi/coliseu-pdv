@@ -67,6 +67,11 @@ export const tenancy = {
   // Impressão térmica (migração 0021).
   print_terminals: "STORE",
   print_jobs: "STORE",
+  // Avisos pelo WhatsApp (migração 0024).
+  whatsapp_contacts: "ACCOUNT",
+  whatsapp_messages: "ACCOUNT",
+  notification_events: "STORE",
+  notification_job_runs: "GLOBAL",
   // Integração SAE NFC-e (migração 0014, em andamento).
   sae_nfce_sync_states: "STORE",
   sae_nfce_keys: "STORE",

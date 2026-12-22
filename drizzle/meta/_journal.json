@@ -169,6 +169,13 @@
       "when": 1796920292977,
       "tag": "0023_menu_lancamento_desconto",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797976469900,
+      "tag": "0024_avisos_whatsapp",
+      "breakpoints": true
     }
   ]
 }

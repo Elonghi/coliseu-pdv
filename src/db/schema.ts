@@ -822,3 +822,79 @@ export const storeMenuSettings = pgTable("store_menu_settings", {
   updatedById: uuid("updated_by_id").references(() => users.id, { onDelete: "set null" }),
   ...timestamps,
 });
+
+/* ---------------------------------------------------------------------------------------------------------------------
+ * Avisos pelo WhatsApp (Evolution API, número único da plataforma). O lojista cadastra contatos e escolhe, para cada um,
+ * as lojas e os avisos. Os fatos chegam em notification_events (gatilhos de venda e de estoque, e a sincronização da
+ * SEFAZ para notas novas); o worker de avisos transforma cada fato em mensagens para os contatos interessados
+ * (whatsapp_messages) e as envia, uma de cada vez. Os avisos diários (contas a pagar e resumo de vendas) são montados pelo
+ * próprio worker, uma vez por dia (notification_job_runs garante que não se repetem). Ver src/modules/whatsapp.
+ * ------------------------------------------------------------------------------------------------------------------- */
+
+/** Quem recebe os avisos de um lojista. `store_ids` vazio = todas as lojas (inclusive as abertas depois). */
+export const whatsappContacts = pgTable("whatsapp_contacts", {
+  accountId: uuid("account_id").notNull().default(sql`app_current_account()`).references(() => accounts.id, { onDelete: "restrict" }),
+  id: uuid("id").defaultRandom().primaryKey(),
+  name: varchar("name", { length: 120 }).notNull(),
+  /** Só dígitos, com o código do país: 5511999999999. */
+  phone: varchar("phone", { length: 20 }).notNull(),
+  storeIds: uuid("store_ids").array().notNull().default(sql`'{}'::uuid[]`),
+  events: text("events").array().notNull().default(sql`'{}'::text[]`),
+  active: boolean("active").default(true).notNull(),
+  createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+  ...timestamps,
+}, (t) => [
+  uniqueIndex("whatsapp_contacts_account_phone_uidx").on(t.accountId, t.phone),
+  index("whatsapp_contacts_account_idx").on(t.accountId),
+  check("whatsapp_contacts_phone_valid", sql`${t.phone} ~ '^[0-9]{10,15}$'`),
+  check("whatsapp_contacts_events_valid", sql`${t.events} <@ ARRAY['SALE','DAILY_SUMMARY','PAYABLES_DUE','LOW_STOCK','OUT_OF_STOCK','NEW_INVOICE']::text[]`),
+]);
+
+/** Fatos de uma loja que podem virar aviso, gravados na mesma transação do fato (venda, queda de estoque, nota nova). */
+export const notificationEvents = pgTable("notification_events", {
+  storeId: uuid("store_id").notNull().default(sql`app_current_store()`).references(() => stores.id, { onDelete: "restrict" }),
+  id: bigint("id", { mode: "number" }).generatedAlwaysAsIdentity().primaryKey(),
+  kind: varchar("kind", { length: 30 }).notNull(),
+  /** Venda, produto ou nota a que o fato se refere. */
+  refId: varchar("ref_id", { length: 64 }).notNull(),
+  payload: jsonb("payload"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  processedAt: timestamp("processed_at", { withTimezone: true }),
+}, (t) => [
+  index("notification_events_store_idx").on(t.storeId),
+  index("notification_events_pending_idx").on(t.id).where(sql`${t.processedAt} IS NULL`),
+  check("notification_events_kind_valid", sql`${t.kind} IN ('SALE','LOW_STOCK','OUT_OF_STOCK','NEW_INVOICE')`),
+]);
+
+/** Fila e histórico das mensagens enviadas pelo número da plataforma. O texto é montado na hora de entrar na fila. */
+export const whatsappMessages = pgTable("whatsapp_messages", {
+  accountId: uuid("account_id").notNull().default(sql`app_current_account()`).references(() => accounts.id, { onDelete: "restrict" }),
+  storeId: uuid("store_id").references(() => stores.id, { onDelete: "restrict" }),
+  id: uuid("id").defaultRandom().primaryKey(),
+  contactId: uuid("contact_id").references(() => whatsappContacts.id, { onDelete: "set null" }),
+  phone: varchar("phone", { length: 20 }).notNull(),
+  kind: varchar("kind", { length: 30 }).notNull(),
+  body: text("body").notNull(),
+  status: varchar("status", { length: 10 }).default("PENDING").notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  error: text("error"),
+  /** Evita repetir um aviso diário (ex.: PAYABLES_DUE:2026-12-22:<contato>:<loja>). */
+  dedupeKey: varchar("dedupe_key", { length: 200 }),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+}, (t) => [
+  uniqueIndex("whatsapp_messages_dedupe_uidx").on(t.dedupeKey),
+  index("whatsapp_messages_queue_idx").on(t.status, t.nextAttemptAt),
+  index("whatsapp_messages_account_idx").on(t.accountId, t.createdAt),
+  index("whatsapp_messages_contact_idx").on(t.contactId),
+  check("whatsapp_messages_status_valid", sql`${t.status} IN ('PENDING','SENT','FAILED','EXPIRED')`),
+  check("whatsapp_messages_kind_valid", sql`${t.kind} IN ('SALE','DAILY_SUMMARY','PAYABLES_DUE','LOW_STOCK','OUT_OF_STOCK','NEW_INVOICE','CONFIRMATION','TEST')`),
+]);
+
+/** Avisos diários já montados (um por tipo e data), para o worker não repetir depois de reiniciar. */
+export const notificationJobRuns = pgTable("notification_job_runs", {
+  job: varchar("job", { length: 30 }).notNull(),
+  runDate: date("run_date").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [primaryKey({ columns: [t.job, t.runDate] })]);
