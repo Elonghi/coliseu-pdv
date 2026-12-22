@@ -48,7 +48,7 @@ services:
       migrate: { condition: service_completed_successfully }
     restart: unless-stopped
   sefaz-worker:
-    build: { context: ., target: worker }
+    build: { context: ., dockerfile: Dockerfile.worker }
     environment:
       DATABASE_URL: postgresql://coliseu:${POSTGRES_PASSWORD:-coliseu}@db:5432/coliseu
       SEFAZ_ENABLED: ${SEFAZ_ENABLED:-false}
@@ -65,7 +65,7 @@ services:
   # Avisos pelo WhatsApp (opcional no desenvolvimento): docker compose --profile whatsapp up -d
   # Com o app rodando fora do Docker, use EVOLUTION_API_URL=http://localhost:58080 e a mesma EVOLUTION_API_KEY.
   whatsapp-worker:
-    build: { context: ., target: worker }
+    build: { context: ., dockerfile: Dockerfile.worker }
     command: ["npm", "run", "whatsapp:worker"]
     profiles: ["whatsapp"]
     environment:

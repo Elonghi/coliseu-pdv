@@ -90,7 +90,7 @@ services:
   sefaz-worker:
     build:
       context: .
-      target: worker
+      dockerfile: Dockerfile.worker
     environment:
       NODE_ENV: production
       DATABASE_URL: postgresql://coliseu:${SERVICE_PASSWORD_64_POSTGRES}@db:5432/coliseu
@@ -112,7 +112,7 @@ services:
   whatsapp-worker:
     build:
       context: .
-      target: worker
+      dockerfile: Dockerfile.worker
     command: ["npm", "run", "whatsapp:worker"]
     environment:
       NODE_ENV: production

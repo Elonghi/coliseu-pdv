@@ -1,0 +1,11 @@
+# Workers em segundo plano (sefaz-worker e whatsapp-worker): Node com as dependências e o código-fonte, rodando com tsx.
+# Ficam num Dockerfile próprio, e não como estágio do Dockerfile principal, por causa do Coolify: com "build secrets" ligado,
+# ele reescreve o Dockerfile uma vez para cada serviço que o usa, e o arquivo vai se repetindo. Com quatro serviços no mesmo
+# Dockerfile, o comando que grava o arquivo passou de 128 KB e o deploy falhou ("exit code 126").
+FROM node:24-alpine
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY src ./src
+COPY tsconfig.json ./
+CMD ["npm","run","sefaz:worker"]
