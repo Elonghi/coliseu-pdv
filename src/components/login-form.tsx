@@ -4,7 +4,7 @@ import { ArrowLeft, Eye, EyeOff, LockKeyhole, Mail, ShieldCheck } from "lucide-r
 import { useActionState, useState } from "react";
 import { loginAction, type LoginState } from "@/modules/auth/actions";
 
-export function LoginForm() {
+export function LoginForm({ next }: { next?: string | null }) {
   const [step, setStep] = useState<"credentials" | "otp">("credentials");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -22,6 +22,7 @@ export function LoginForm() {
 
   if (step === "otp") return <form action={action} className="login-form">
     <input type="hidden" name="step" value="otp"/>
+    {next && <input type="hidden" name="next" value={next}/>}
     <input type="hidden" name="email" value={email}/>
     <input type="hidden" name="password" value={password}/>
     {remember && <input type="hidden" name="remember" value="true"/>}
@@ -33,6 +34,7 @@ export function LoginForm() {
   </form>;
 
   return <form action={action} className="login-form">
+    {next && <input type="hidden" name="next" value={next}/>}
     <label className="login-field-label">E-mail corporativo<span className="login-field-wrap"><Mail size={18}/><input name="email" type="email" autoComplete="username" placeholder="voce@empresa.com.br" value={email} onChange={(event) => setEmail(event.target.value)} aria-invalid={Boolean(error)} required autoFocus/></span></label>
     <label className="login-field-label">Senha<span className="login-field-wrap"><LockKeyhole size={18}/><input name="password" type={showPassword ? "text" : "password"} autoComplete="current-password" placeholder="Digite sua senha" value={password} onChange={(event) => setPassword(event.target.value)} aria-invalid={Boolean(error)} required/><button type="button" className="login-password-toggle" onClick={() => setShowPassword((current) => !current)} aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}>{showPassword ? <EyeOff size={18}/> : <Eye size={18}/>}</button></span></label>
     <label className="login-remember"><input type="checkbox" name="remember" value="true" checked={remember} onChange={(event) => setRemember(event.target.checked)}/><span><b>Manter conectado neste dispositivo</b><small>O acesso continuará ativo por até 30 dias.</small></span></label>

@@ -5,6 +5,7 @@ import { rawPool } from "@/db/raw";
 import { createSession, destroySession } from "./session";
 import { findLoginUser } from "./session-user";
 import { decryptTotpSecret, verifyTotp } from "./totp";
+import { safeNextPath } from "@/modules/whatsapp/links";
 
 /** `needsOtp`: a senha foi aceita e falta o código do 2FA (segundo passo da tela de login). */
 export type LoginState = { error?: string; needsOtp?: boolean };
@@ -24,6 +25,6 @@ export async function loginAction(_: LoginState, formData: FormData): Promise<Lo
   }
   await rawPool.query("DELETE FROM sessions WHERE expires_at<=now()");
   await createSession(user.id, remember);
-  redirect(user.is_platform_admin ? "/plataforma" : user.role === "ADMIN" ? "/admin" : "/pdv");
+  redirect(safeNextPath(formData.get("next")) ?? (user.is_platform_admin ? "/plataforma" : user.role === "ADMIN" ? "/admin" : "/pdv"));
 }
 export async function logoutAction() { await destroySession(); redirect("/login"); }

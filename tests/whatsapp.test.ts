@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { createEvolutionClient, EvolutionError, evolutionConfig } from "@/modules/whatsapp/evolution";
 import { noticeKinds } from "@/modules/whatsapp/kinds";
+import { resolveTarget, safeNextPath, systemLink } from "@/modules/whatsapp/links";
 import { formatPhone, normalizePhone } from "@/modules/whatsapp/phone";
-import { compose, dailySummaryMessage, lowStockMessage, payablesMessage, saleMessage } from "@/modules/whatsapp/render";
+import { compose, dailySummaryMessage, lowStockMessage, outOfStockMessage, payablesMessage, saleMessage } from "@/modules/whatsapp/render";
 import { localParts } from "@/modules/whatsapp/worker";
 
 describe("telefone do WhatsApp", () => {
@@ -68,6 +69,39 @@ describe("textos das mensagens", () => {
   });
 });
 
+describe("links do sistema nas mensagens", () => {
+  const store = "11111111-2222-3333-4444-555555555555";
+  it("monta o link pela loja do aviso, a partir do APP_URL", () => {
+    expect(systemLink({ kind: "venda", id: 42 }, store, "https://pdv.loja.com.br")).toBe(`https://pdv.loja.com.br/abrir/venda/42?loja=${store}`);
+    expect(systemLink({ kind: "contas", due: "TODAY" }, store, "https://pdv.loja.com.br")).toBe(`https://pdv.loja.com.br/abrir/contas-hoje?loja=${store}`);
+    expect(systemLink({ kind: "estoque-baixo" }, store, null)).toBeNull();
+  });
+  it("cada destino abre a tela certa, e o resto é recusado", () => {
+    expect(resolveTarget(["venda", "42"])).toBe("/admin/sales/42");
+    expect(resolveTarget(["contas"])).toBe("/admin/finance?tab=pagar&type=PAYABLE&due=OVERDUE");
+    expect(resolveTarget(["contas-hoje"])).toBe("/admin/finance?tab=pagar&type=PAYABLE&due=TODAY");
+    expect(resolveTarget(["estoque-baixo"])).toBe("/admin/stock?status=low");
+    expect(resolveTarget(["estoque-zerado"])).toBe("/admin/stock?status=empty");
+    expect(resolveTarget(["nota", store])).toBe(`/admin/fiscal/${store}`);
+    expect(resolveTarget(["vendas"])).toBe("/admin/sales");
+    for (const bad of [["venda", "abc"], ["nota", "1"], ["contas", "x"], ["admin"], [], ["venda", "1", "extra"]]) expect(resolveTarget(bad), bad.join("/")).toBeNull();
+  });
+  it("depois do login só volta para endereço deste sistema", () => {
+    expect(safeNextPath("/abrir/contas?loja=1")).toBe("/abrir/contas?loja=1");
+    for (const bad of ["//evil.com", "/\\evil.com", "https://evil.com", "evil", "/a b", "", null]) expect(safeNextPath(bad), String(bad)).toBeNull();
+  });
+  it("os avisos levam a linha 'Ver no sistema'", () => {
+    const link = "https://pdv.loja.com.br/abrir/estoque-zerado?loja=x";
+    expect(outOfStockMessage("Loja", [{ name: "Coca" }], link)).toMatch(/• Coca\n\n👉 Ver no sistema: https:\/\/pdv\.loja\.com\.br\/abrir\/estoque-zerado\?loja=x$/);
+    expect(payablesMessage("Loja", "2026-12-22", [], [{ counterparty: "A", description: "", dueDate: "2026-12-20", openCents: 100 }], "https://x/abrir/contas?loja=1")).toContain("👉 Ver no sistema: https://x/abrir/contas?loja=1");
+    expect(outOfStockMessage("Loja", [{ name: "Coca" }])).not.toContain("Ver no sistema");
+  });
+  it("o resumo pedido antes do fim do dia diz até que horas vai", () => {
+    const text = dailySummaryMessage({ storeName: "Loja", date: "2026-12-22", count: 2, totalCents: 5000, discountCents: 0, canceled: 0, payments: [], until: "2026-12-22T18:42:00Z" });
+    expect(text).toContain("*Vendas de hoje até 15:42* · Loja · 22/12/2026");
+  });
+});
+
 describe("horário dos avisos diários", () => {
   it("usa a data e a hora de São Paulo, não a do servidor", () => {
     expect(localParts(new Date("2026-12-22T10:59:00Z"))).toEqual({ date: "2026-12-22", hour: 7 });
@@ -93,8 +127,8 @@ describe("cliente da Evolution API", () => {
   };
 
   it("lê a configuração do ambiente e fica desligada sem URL ou chave", () => {
-    expect(evolutionConfig({ EVOLUTION_API_URL: "http://x:8080/", EVOLUTION_API_KEY: "k" } as NodeJS.ProcessEnv)).toEqual({ url: "http://x:8080", apiKey: "k", instance: "coliseu-pdv" });
-    expect(evolutionConfig({ EVOLUTION_API_URL: "http://x:8080" } as NodeJS.ProcessEnv)).toBeNull();
+    expect(evolutionConfig({ EVOLUTION_API_URL: "http://x:8080/", EVOLUTION_API_KEY: "k" })).toEqual({ url: "http://x:8080", apiKey: "k", instance: "coliseu-pdv" });
+    expect(evolutionConfig({ EVOLUTION_API_URL: "http://x:8080" })).toBeNull();
   });
 
   it("envia texto com number e text no corpo e a chave no cabeçalho apikey", async () => {

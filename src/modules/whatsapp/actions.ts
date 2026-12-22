@@ -4,7 +4,7 @@ import type { ActionState } from "@/modules/admin/actions";
 import { requirePlatformAdmin, requireUser } from "@/modules/auth/session";
 import { evolutionFromEnv, type ConnectionState } from "@/modules/whatsapp/evolution";
 import { connectionView, type ConnectionView } from "@/modules/whatsapp/platform";
-import { createContact, deleteContact, queueTest, setContactActive, updateContact, type ContactInput } from "@/modules/whatsapp/service";
+import { createContact, deleteContact, queueTest, sendNow, setContactActive, updateContact, type ContactInput, type SendNowKind } from "@/modules/whatsapp/service";
 
 const message = (error: unknown) => error instanceof Error ? error.message : "Não foi possível concluir a operação.";
 const text = (form: FormData, name: string) => String(form.get(name) ?? "");
@@ -42,6 +42,21 @@ export async function testContactAction(_: ActionState, form: FormData): Promise
   try { const user = await requireUser("ADMIN"); await queueTest(text(form, "id"), user.id); refresh(); return { ok: "Mensagem de teste na fila: chega em alguns segundos se o WhatsApp da plataforma estiver conectado." }; }
   catch (error) { return { error: message(error) }; }
 }
+
+async function sendNowAction(kind: SendNowKind): Promise<ActionState> {
+  try {
+    const user = await requireUser("ADMIN");
+    const result = await sendNow(kind, user);
+    refresh();
+    const none = result.nothing.length ? ` Sem nada para enviar em: ${result.nothing.join(", ")}.` : "";
+    if (result.queued) return { ok: `${result.queued} mensagem(ns) na fila: chegam em alguns segundos se o WhatsApp da plataforma estiver conectado.${none}` };
+    if (result.repeated) return { ok: "Isso já foi enviado há poucos minutos. Espere um pouco para mandar de novo." };
+    return { ok: kind === "PAYABLES_DUE" ? "Nenhuma conta a pagar vencida ou vencendo hoje: nada foi enviado." : "Nada para enviar." };
+  } catch (error) { return { error: message(error) }; }
+}
+
+export async function sendPayablesNowAction(): Promise<ActionState> { return sendNowAction("PAYABLES_DUE"); }
+export async function sendSalesNowAction(): Promise<ActionState> { return sendNowAction("DAILY_SUMMARY"); }
 
 /* ---------- painel do sistema: o número da plataforma ---------- */
 

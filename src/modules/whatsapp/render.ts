@@ -10,6 +10,8 @@ const list = (lines: string[]) => lines.length > LIST_LIMIT
   ? [...lines.slice(0, LIST_LIMIT), `… e mais ${lines.length - LIST_LIMIT}`]
   : lines;
 const footer = "_Coliseon PDV · avisos automáticos_";
+/** Linha com o link para a tela do sistema (omitida quando não há APP_URL). */
+const linkLine = (link?: string | null) => link ? `👉 Ver no sistema: ${link}` : null;
 
 /** Junta as linhas: descarta as omitidas (null/false), deixa uma só linha em branco entre blocos e nenhuma nas pontas. */
 export function compose(lines: (string | null | false | undefined)[]) {
@@ -23,6 +25,7 @@ export function compose(lines: (string | null | false | undefined)[]) {
 export type SaleNotice = {
   storeName: string; saleId: number; createdAt: Date | string; operatorName: string; totalCents: number; discountCents: number;
   payments: { method: string; cents: number }[]; items: { name: string; quantity: number }[]; comandaNumber?: number | null;
+  link?: string | null;
 };
 
 export function saleMessage(sale: SaleNotice) {
@@ -35,17 +38,24 @@ export function saleMessage(sale: SaleNotice) {
     `Operador: ${sale.operatorName}${sale.comandaNumber ? ` · Comanda ${String(sale.comandaNumber).padStart(4, "0")}` : ""}`,
     "",
     ...items,
+    "",
+    linkLine(sale.link),
   ]);
 }
 
 export type DailySummary = {
   storeName: string; date: string; count: number; totalCents: number; discountCents: number; canceled: number;
   payments: { method: string; cents: number }[];
+  /** Pedido antes do fim do dia: o título diz até que horas o resumo vai. */
+  until?: Date | string | null;
+  link?: string | null;
 };
 
 export function dailySummaryMessage(summary: DailySummary) {
-  const title = `📊 *Resumo do dia* · ${summary.storeName} · ${formatDueDate(summary.date)}`;
-  if (!summary.count) return compose([title, "", "Nenhuma venda hoje.", summary.canceled > 0 && `Canceladas: ${summary.canceled}`, "", footer]);
+  const title = summary.until
+    ? `📊 *Vendas de hoje até ${formatTime(summary.until)}* · ${summary.storeName} · ${formatDueDate(summary.date)}`
+    : `📊 *Resumo do dia* · ${summary.storeName} · ${formatDueDate(summary.date)}`;
+  if (!summary.count) return compose([title, "", "Nenhuma venda hoje.", summary.canceled > 0 && `Canceladas: ${summary.canceled}`, "", linkLine(summary.link), footer]);
   return compose([
     title,
     "",
@@ -56,13 +66,14 @@ export function dailySummaryMessage(summary: DailySummary) {
     "",
     ...summary.payments.map((payment) => `• ${payment.method}: ${money(payment.cents)}`),
     "",
+    linkLine(summary.link),
     footer,
   ]);
 }
 
 export type PayableLine = { counterparty: string; description: string; dueDate: string; openCents: number };
 
-export function payablesMessage(storeName: string, today: string, dueToday: PayableLine[], overdue: PayableLine[]) {
+export function payablesMessage(storeName: string, today: string, dueToday: PayableLine[], overdue: PayableLine[], link?: string | null) {
   const line = (item: PayableLine, withDate: boolean) => `• ${item.counterparty} · ${money(item.openCents)}${withDate ? ` · venceu ${formatDueDate(item.dueDate)}` : ""}`;
   const sum = (items: PayableLine[]) => items.reduce((total, item) => total + item.openCents, 0);
   return compose([
@@ -71,44 +82,49 @@ export function payablesMessage(storeName: string, today: string, dueToday: Paya
     ...(overdue.length ? ["", `*Atrasadas* (${overdue.length}) · ${money(sum(overdue))}`, ...list(overdue.map((item) => line(item, true)))] : []),
     "",
     "Dê baixa em Financeiro quando pagar.",
+    linkLine(link),
     footer,
   ]);
 }
 
 export type StockLine = { name: string; quantity: number; minimum: number };
 
-export function lowStockMessage(storeName: string, products: StockLine[]) {
-  return [
+export function lowStockMessage(storeName: string, products: StockLine[], link?: string | null) {
+  return compose([
     `⚠️ *Estoque baixo* · ${storeName}`,
     "",
     ...list(products.map((product) => `• ${product.name}: ${product.quantity} (mínimo ${product.minimum})`)),
-  ].join("\n");
+    "",
+    linkLine(link),
+  ]);
 }
 
-export function outOfStockMessage(storeName: string, products: { name: string }[]) {
-  return [
+export function outOfStockMessage(storeName: string, products: { name: string }[], link?: string | null) {
+  return compose([
     `⛔ *Estoque zerado* · ${storeName}`,
     "",
     ...list(products.map((product) => `• ${product.name}`)),
-  ].join("\n");
+    "",
+    linkLine(link),
+  ]);
 }
 
 export type InvoiceNotice = { issuerName: string | null; number: string | null; totalCents: number | null; issueAt: Date | string | null };
 
-export function newInvoicesMessage(storeName: string, invoices: InvoiceNotice[]) {
+export function newInvoicesMessage(storeName: string, invoices: InvoiceNotice[], link?: string | null) {
   const line = (invoice: InvoiceNotice) => [
     invoice.issuerName ?? "Emitente não informado",
     invoice.number ? `NF ${invoice.number}` : null,
     invoice.totalCents !== null ? money(invoice.totalCents) : null,
     invoice.issueAt ? `emitida em ${formatDate(invoice.issueAt)}` : null,
   ].filter(Boolean).join(" · ");
-  return [
+  return compose([
     invoices.length === 1 ? `🧾 *Nova nota fiscal* · ${storeName}` : `🧾 *${invoices.length} notas fiscais novas* · ${storeName}`,
     "",
     ...list(invoices.map((invoice) => `• ${line(invoice)}`)),
     "",
-    "Confira em Fiscal > Notas fiscais.",
-  ].join("\n");
+    link ? linkLine(link) : "Confira em Fiscal > Notas fiscais.",
+  ]);
 }
 
 export function confirmationMessage(contactName: string, accountName: string, notices: string[], stores: string[]) {

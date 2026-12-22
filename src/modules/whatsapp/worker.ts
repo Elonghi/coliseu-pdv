@@ -1,10 +1,11 @@
 import type { Pool, PoolClient } from "pg";
+import { localParts, payablesNotice, salesSummaryNotice, type StoreRef } from "@/modules/whatsapp/daily";
 import { EvolutionError, type EvolutionClient } from "@/modules/whatsapp/evolution";
 import { dailyHours, type NoticeKind } from "@/modules/whatsapp/kinds";
-import {
-  dailySummaryMessage, lowStockMessage, newInvoicesMessage, outOfStockMessage, payablesMessage, saleMessage,
-  type InvoiceNotice, type PayableLine, type StockLine,
-} from "@/modules/whatsapp/render";
+import { systemLink } from "@/modules/whatsapp/links";
+import { lowStockMessage, newInvoicesMessage, outOfStockMessage, saleMessage, type InvoiceNotice, type StockLine } from "@/modules/whatsapp/render";
+
+export { localParts } from "@/modules/whatsapp/daily";
 
 /* Trabalho do worker de avisos (src/scripts/whatsapp-worker.ts). Roda com o dono do banco, fora do escopo de lojista: lê os
  * fatos de todas as lojas e monta as mensagens de cada contato. As funções recebem o pool para os testes usarem o banco de teste.
@@ -15,21 +16,12 @@ import {
  *   sendPending     envia a fila pela Evolution API, uma de cada vez, com pausa entre elas, e só com o número conectado.
  *   housekeeping    apaga fatos e mensagens antigos. */
 
-const TIME_ZONE = "America/Sao_Paulo";
 const MAX_ATTEMPTS = 5;
 const RETRY_SECONDS = [60, 300, 900, 3_600];
 
 type EventRow = { id: number; store_id: string; kind: NoticeKind; ref_id: string; payload: { quantity?: number; minimum?: number } | null; store_name: string; account_id: string };
 type ContactRow = { id: string; account_id: string; phone: string; store_ids: string[]; events: string[] };
 type Outgoing = { accountId: string; storeId: string | null; contactId: string; phone: string; kind: NoticeKind; body: string; dedupeKey?: string };
-
-/** Data (AAAA-MM-DD) e hora no fuso de São Paulo. */
-export function localParts(date: Date) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
-    timeZone: TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
-  }).formatToParts(date).map((part) => [part.type, part.value]));
-  return { date: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
-}
 
 const wantsStore = (contact: ContactRow, storeId: string) => contact.store_ids.length === 0 || contact.store_ids.includes(storeId);
 
@@ -85,7 +77,7 @@ export async function processEvents(db: Pool, limit = 200) {
       push(targets, event, saleMessage({
         storeName: event.store_name, saleId: loaded.sale.id, createdAt: loaded.sale.created_at, operatorName: loaded.sale.operator_name,
         totalCents: loaded.sale.total_cents, discountCents: loaded.sale.discount_cents, comandaNumber: loaded.sale.comanda_number,
-        payments: loaded.payments, items: loaded.items,
+        payments: loaded.payments, items: loaded.items, link: systemLink({ kind: "venda", id: loaded.sale.id }, event.store_id),
       }));
     }
 
@@ -101,7 +93,8 @@ export async function processEvents(db: Pool, limit = 200) {
           const invoices = (await client.query<{ issuer_name: string | null; number: string | null; total_cents: string | number | null; issue_at: Date | null }>(
             "SELECT issuer_name,number,total_cents,issue_at FROM fiscal_invoices WHERE id=ANY($1::uuid[]) ORDER BY issue_at NULLS LAST", [ids])).rows;
           const notices: InvoiceNotice[] = invoices.map((row) => ({ issuerName: row.issuer_name, number: row.number, totalCents: row.total_cents === null ? null : Number(row.total_cents), issueAt: row.issue_at }));
-          if (notices.length) body = newInvoicesMessage(group[0].store_name, notices);
+          const link = systemLink(ids.length === 1 ? { kind: "nota", id: ids[0] } : { kind: "notas" }, group[0].store_id);
+          if (notices.length) body = newInvoicesMessage(group[0].store_name, notices, link);
         } else {
           const names = new Map((await client.query<{ id: string; name: string }>("SELECT id,name FROM products WHERE id=ANY($1::uuid[])", [ids])).rows.map((row) => [row.id, row.name]));
           // O fato mais recente de cada produto vale (o saldo pode ter caído duas vezes na mesma rodada).
@@ -110,7 +103,8 @@ export async function processEvents(db: Pool, limit = 200) {
           const lines: StockLine[] = [...latest.values()].filter((event) => names.has(event.ref_id))
             .map((event) => ({ name: names.get(event.ref_id)!, quantity: event.payload?.quantity ?? 0, minimum: event.payload?.minimum ?? 0 }))
             .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
-          if (lines.length) body = kind === "LOW_STOCK" ? lowStockMessage(group[0].store_name, lines) : outOfStockMessage(group[0].store_name, lines);
+          const link = systemLink({ kind: kind === "LOW_STOCK" ? "estoque-baixo" : "estoque-zerado" }, group[0].store_id);
+          if (lines.length) body = kind === "LOW_STOCK" ? lowStockMessage(group[0].store_name, lines, link) : outOfStockMessage(group[0].store_name, lines, link);
         }
         if (body) push(targets, group[0], body);
       }
@@ -128,32 +122,9 @@ export async function processEvents(db: Pool, limit = 200) {
   }
 }
 
-type StoreRow = { id: string; name: string };
-type DailyBuilder = (client: PoolClient, store: StoreRow, date: string) => Promise<string | null>;
-
-const buildPayables: DailyBuilder = async (client, store, date) => {
-  const rows = (await client.query<{ counterparty_name: string; description: string; due_date: string; open_cents: number }>(
-    `SELECT a.counterparty_name,a.description,i.due_date::text due_date,(i.amount_cents-i.settled_cents)::int open_cents
-     FROM financial_installments i JOIN financial_accounts a ON a.id=i.account_id
-     WHERE i.store_id=$1 AND a.type='PAYABLE' AND a.status<>'CANCELED' AND i.status IN ('OPEN','PARTIAL') AND i.due_date<=$2::date
-     ORDER BY i.due_date,a.counterparty_name`, [store.id, date])).rows;
-  const toLine = (row: typeof rows[number]): PayableLine => ({ counterparty: row.counterparty_name, description: row.description, dueDate: row.due_date, openCents: row.open_cents });
-  const dueToday = rows.filter((row) => row.due_date === date).map(toLine);
-  const overdue = rows.filter((row) => row.due_date < date).map(toLine);
-  return dueToday.length || overdue.length ? payablesMessage(store.name, date, dueToday, overdue) : null;
-};
-
-const buildSummary: DailyBuilder = async (client, store, date) => {
-  const totals = (await client.query<{ count: number; total: number; discount: number; canceled: number }>(
-    `SELECT count(*) FILTER (WHERE status='CONFIRMED')::int count,COALESCE(sum(total_cents) FILTER (WHERE status='CONFIRMED'),0)::int total,
-       COALESCE(sum(discount_cents) FILTER (WHERE status='CONFIRMED'),0)::int discount,count(*) FILTER (WHERE status='CANCELED')::int canceled
-     FROM sales WHERE store_id=$1 AND (created_at AT TIME ZONE '${TIME_ZONE}')::date=$2::date`, [store.id, date])).rows[0];
-  const payments = (await client.query<{ method: string; cents: number }>(
-    `SELECT pm.name method,sum(p.amount_applied_cents)::int cents FROM payments p JOIN sales s ON s.id=p.sale_id JOIN payment_methods pm ON pm.code=p.method_code
-     WHERE s.store_id=$1 AND s.status='CONFIRMED' AND (s.created_at AT TIME ZONE '${TIME_ZONE}')::date=$2::date
-     GROUP BY pm.name,pm.sort_order ORDER BY pm.sort_order,pm.name`, [store.id, date])).rows;
-  return dailySummaryMessage({ storeName: store.name, date, count: totals.count, totalCents: totals.total, discountCents: totals.discount, canceled: totals.canceled, payments });
-};
+type DailyBuilder = (client: PoolClient, store: StoreRef, date: string) => Promise<string | null>;
+const buildPayables: DailyBuilder = (client, store, date) => payablesNotice(client, store, date);
+const buildSummary: DailyBuilder = (client, store, date) => salesSummaryNotice(client, store, date);
 
 /** Monta um aviso diário para todos os contatos que o escolheram. A marca em notification_job_runs e as mensagens entram na
  * mesma transação: se cair no meio, nada fica marcado e a próxima rodada refaz. */
@@ -169,7 +140,7 @@ async function runJob(db: Pool, job: "PAYABLES_DUE" | "DAILY_SUMMARY", date: str
     const bodies = new Map<string, string | null>();
     const messages: Outgoing[] = [];
     for (const contact of contacts) {
-      const stores = (await client.query<StoreRow>(
+      const stores = (await client.query<StoreRef>(
         "SELECT id,name FROM stores WHERE account_id=$1 AND active AND (cardinality($2::uuid[])=0 OR id=ANY($2::uuid[])) ORDER BY name",
         [contact.account_id, contact.store_ids])).rows;
       for (const store of stores) {

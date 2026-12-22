@@ -9,7 +9,7 @@ export type ConnectionState = "open" | "connecting" | "close" | "missing";
 
 export type EvolutionConfig = { url: string; apiKey: string; instance: string };
 
-export function evolutionConfig(env: NodeJS.ProcessEnv = process.env): EvolutionConfig | null {
+export function evolutionConfig(env: Record<string, string | undefined> = process.env): EvolutionConfig | null {
   const url = env.EVOLUTION_API_URL?.trim().replace(/\/+$/, "");
   const apiKey = env.EVOLUTION_API_KEY?.trim();
   if (!url || !apiKey) return null;

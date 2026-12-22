@@ -1,5 +1,7 @@
 import { pool } from "@/db";
+import { runWithScope } from "@/db/scope";
 import { AppError } from "@/lib/errors";
+import { localParts, payablesNotice, salesSummaryNotice } from "@/modules/whatsapp/daily";
 import { evolutionFromEnv, type ConnectionState } from "@/modules/whatsapp/evolution";
 import { isNoticeKind, noticeLabel, type NoticeKind } from "@/modules/whatsapp/kinds";
 import { normalizePhone } from "@/modules/whatsapp/phone";
@@ -135,4 +137,38 @@ export async function platformConnection(): Promise<ConnectionState | "disabled"
   const evolution = evolutionFromEnv();
   if (!evolution) return "disabled";
   try { return await evolution.connectionState(); } catch { return "error"; }
+}
+
+export type SendNowKind = "PAYABLES_DUE" | "DAILY_SUMMARY";
+type Requester = { id: string; accountId: string | null; stores: { id: string; name: string }[] };
+
+/** Botão "Enviar agora": contas a pagar (vencem hoje e atrasadas) ou vendas de hoje até agora, para os contatos que recebem
+ * esse aviso, nas lojas de cada contato que quem clicou pode ver. Clicar de novo em menos de 5 minutos não duplica. */
+export async function sendNow(kind: SendNowKind, user: Requester) {
+  if (!user.accountId) throw new AppError("Entre com um usuário do lojista.", 403);
+  const accountId = user.accountId;
+  const contacts = (await pool.query<{ id: string; phone: string; store_ids: string[] }>(
+    "SELECT id,phone,store_ids FROM whatsapp_contacts WHERE active AND $1=ANY(events) ORDER BY name", [kind])).rows;
+  if (!contacts.length) throw new AppError(`Nenhum contato ativo recebe "${noticeLabel(kind)}". Marque esse aviso em um contato primeiro.`, 422, "WHATSAPP_NO_CONTACT");
+  const now = new Date();
+  const { date } = localParts(now);
+  const bucket = Math.floor(now.getTime() / 300_000);
+  const bodies = new Map<string, string | null>();
+  const nothing = new Set<string>();
+  let queued = 0, repeated = 0;
+  for (const contact of contacts) {
+    for (const store of user.stores.filter((item) => contact.store_ids.length === 0 || contact.store_ids.includes(item.id))) {
+      const inStore = <T>(run: () => Promise<T>) => runWithScope({ accountId, storeId: store.id, storeIds: [store.id] }, run);
+      if (!bodies.has(store.id)) bodies.set(store.id, await inStore(() => kind === "PAYABLES_DUE" ? payablesNotice(pool, store, date) : salesSummaryNotice(pool, store, date, now)));
+      const body = bodies.get(store.id);
+      if (!body) { nothing.add(store.name); continue; }
+      const result = await inStore(() => pool.query(
+        "INSERT INTO whatsapp_messages (store_id,contact_id,phone,kind,body,dedupe_key) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (dedupe_key) DO NOTHING",
+        [store.id, contact.id, contact.phone, kind, body, `NOW:${kind}:${bucket}:${contact.id}:${store.id}`]));
+      if (result.rowCount) queued++; else repeated++;
+    }
+  }
+  await pool.query("INSERT INTO audit_logs (user_id,action,entity_type,entity_id,after) VALUES ($1,'WHATSAPP_SEND_NOW','whatsapp_notice',$2,$3)",
+    [user.id, kind, JSON.stringify({ queued, repeated, nothing: [...nothing] })]);
+  return { queued, repeated, nothing: [...nothing] };
 }

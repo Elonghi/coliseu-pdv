@@ -4,6 +4,7 @@ import { ArrowLeft, BadgeDollarSign, Boxes, ReceiptText, ShieldCheck } from "luc
 import { redirect } from "next/navigation";
 import { LoginForm } from "@/components/login-form";
 import { getCurrentUser } from "@/modules/auth/session";
+import { safeNextPath } from "@/modules/whatsapp/links";
 
 export const metadata: Metadata = { title: "Entrar", description: "Acesse o painel de gestão e o PDV." };
 
@@ -13,9 +14,10 @@ const resources = [
   { icon: ReceiptText, title: "Gestão fiscal", text: "NF-e, SEFAZ e documentos preservados com segurança." },
 ];
 
-export default async function LoginPage() {
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
+  const next = safeNextPath((await searchParams).next);
   const user = await getCurrentUser();
-  if (user) redirect(user.role === "ADMIN" ? "/admin" : "/pdv");
+  if (user) redirect(next ?? (user.role === "ADMIN" ? "/admin" : "/pdv"));
 
   return <main className="login-page">
     <section className="login-presentation">
@@ -28,7 +30,7 @@ export default async function LoginPage() {
         <Link href="/" className="login-back"><ArrowLeft size={16}/> Voltar para o site</Link>
         <div className="login-mobile-brand"><span>C</span><b>Coliseon PDV</b></div>
         <header><p className="login-eyebrow">ÁREA RESTRITA</p><h2>Bem-vindo de volta</h2><p>Informe suas credenciais para acessar o sistema.</p></header>
-        <LoginForm/>
+        <LoginForm next={next}/>
         <footer>Em caso de bloqueio, solicite a redefinição ao administrador da loja.</footer>
       </div>
     </section>

@@ -1,10 +1,10 @@
-import { BellRing, MessageCircle, Pencil, Plus, Send, Trash2 } from "lucide-react";
+import { BellRing, MessageCircle, Pencil, Plus, Send, Trash2, Zap } from "lucide-react";
 import { ActionForm } from "@/components/action-form";
 import { Modal } from "@/components/modal";
 import { Badge, DateTimeCell, EmptyState, PageHeader, type Tone } from "@/components/ui";
 import { pool } from "@/db";
 import { requireUser } from "@/modules/auth/session";
-import { createContactAction, deleteContactAction, testContactAction, toggleContactAction, updateContactAction } from "@/modules/whatsapp/actions";
+import { createContactAction, deleteContactAction, sendPayablesNowAction, sendSalesNowAction, testContactAction, toggleContactAction, updateContactAction } from "@/modules/whatsapp/actions";
 import { noticeLabel, noticeOptions } from "@/modules/whatsapp/kinds";
 import { formatPhone } from "@/modules/whatsapp/phone";
 import { listContacts, platformConnection, recentMessages, type ContactRow } from "@/modules/whatsapp/service";
@@ -67,6 +67,17 @@ export default async function WhatsappNoticesPage() {
 
     {connection !== "open" && connection !== "disabled" && <p className="notice-error">O WhatsApp que envia os avisos está desconectado no momento. As mensagens ficam guardadas e saem quando ele voltar (por até 24 horas). Se demorar, avise o suporte do Coliseon.</p>}
     {connection === "disabled" && <p className="notice-error">Os avisos pelo WhatsApp ainda não estão ligados neste sistema. Você já pode cadastrar os contatos.</p>}
+
+    {contacts.some((contact) => contact.active) && <section className="card">
+      <div className="panel-head"><div>
+        <h2 className="panel-title flex items-center gap-2"><Zap size={17}/>Enviar agora</h2>
+        <p className="panel-desc">Manda na hora, sem esperar o horário, para os contatos que recebem esse aviso. Cada mensagem traz o link para a tela do sistema.</p>
+      </div></div>
+      <div className="panel-body flex flex-wrap gap-2">
+        <ActionForm action={sendPayablesNowAction} submitLabel="Contas a pagar (hoje e atrasadas)" submitVariant="ghost" inline><span/></ActionForm>
+        <ActionForm action={sendSalesNowAction} submitLabel="Vendas de hoje até agora" submitVariant="ghost" inline><span/></ActionForm>
+      </div>
+    </section>}
 
     <section className="grid grid-cols-1 gap-4">
       {contacts.map((contact) => {

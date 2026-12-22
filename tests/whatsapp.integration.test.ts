@@ -24,7 +24,7 @@ suite("avisos pelo WhatsApp: fatos, mensagens, avisos diários, envio e isolamen
 
   let accountA: string; let storeA1: string; let storeA2: string; let accountB: string; let storeB1: string;
   let adminA: string; let adminB: string;
-  let booster: string; let coke: string; let cardB: string;
+  let booster: string; let coke: string;
   const inA = <T>(run: () => Promise<T>, store = storeA1) => runWithScope({ accountId: accountA, storeId: store, storeIds: [store] }, run);
   const inB = <T>(run: () => Promise<T>) => runWithScope({ accountId: accountB, storeId: storeB1, storeIds: [storeB1] }, run);
   const one = async <T extends pg.QueryResultRow>(sql: string, params: unknown[] = []) => (await owner.query<T>(sql, params)).rows[0];
@@ -45,6 +45,7 @@ suite("avisos pelo WhatsApp: fatos, mensagens, avisos diários, envio e isolamen
     process.env.DATABASE_URL = url;
     process.env.APP_DATABASE_URL = target.toString();
     delete process.env.EVOLUTION_API_URL;
+    process.env.APP_URL = "https://pdv.teste";
     delete process.env.EVOLUTION_API_KEY;
     ({ pool } = await import("@/db"));
     ({ runWithScope } = await import("@/db/scope"));
@@ -85,7 +86,7 @@ suite("avisos pelo WhatsApp: fatos, mensagens, avisos diários, envio e isolamen
     booster = await product("BOOSTER", "Booster Coleção X", 3, 10, storeA1, accountA, categoryA);
     await owner.query("INSERT INTO product_stock(product_id,store_id,quantity,cost_cents) VALUES ($1,$2,10,300)", [booster, storeA2]);
     coke = await product("COCA", "Coca-Cola lata", 0, 1, storeA1, accountA, categoryA);
-    cardB = await product("CARTA", "Carta do lojista B", 2, 5, storeB1, accountB, categoryB);
+    await product("CARTA", "Carta do lojista B", 2, 5, storeB1, accountB, categoryB);
   });
 
   it("o estoque avisa só ao cruzar o mínimo e ao zerar, uma vez, gravado pelo papel sem privilégio", async () => {
@@ -124,6 +125,7 @@ suite("avisos pelo WhatsApp: fatos, mensagens, avisos diários, envio e isolamen
     expect(sale.body).toContain("PIX R$ 30,00");
     expect(sale.body).toContain("Operador: Ana");
     expect(sale.body).toContain("• Booster Coleção X ×2\n• Coca-Cola lata");
+    expect(sale.body).toMatch(new RegExp(`👉 Ver no sistema: https://pdv\\.teste/abrir/venda/\\d+\\?loja=${storeA1}`));
     expect(sent.find((message) => message.kind === "OUT_OF_STOCK")!.body).toContain("• Coca-Cola lata");
   });
 
@@ -194,6 +196,27 @@ suite("avisos pelo WhatsApp: fatos, mensagens, avisos diários, envio e isolamen
     // Marcar todas as lojas grava "todas" (vale também para as abertas depois).
     const all = await contact("Todas", "(11) 96666-1111", ["SALE"], [storeA1, storeA2]);
     expect((await one<{ store_ids: string[] }>("SELECT store_ids FROM whatsapp_contacts WHERE id=$1", [all])).store_ids).toEqual([]);
+  });
+
+  it("enviar agora: contas a pagar e vendas de hoje, com link, sem duplicar ao clicar de novo", async () => {
+    const user = { id: adminA, accountId: accountA, stores: [{ id: storeA1, name: "Loja Centro" }, { id: storeA2, name: "Loja Shopping" }] };
+    await expect(inA(() => svc.sendNow("PAYABLES_DUE", user))).rejects.toThrow(/Nenhum contato ativo recebe "Contas a pagar"/);
+    await contact("Ana dona", "(11) 98765-4321", ["PAYABLES_DUE", "DAILY_SUMMARY"]);
+    await owner.query("DELETE FROM whatsapp_messages");
+    const account = (await one<{ id: string }>("INSERT INTO financial_accounts(store_id,type,description,counterparty_name,issue_date,total_cents) VALUES ($1,'PAYABLE','Boleto','Distribuidora','2026-12-01',12000) RETURNING id", [storeA1])).id;
+    await owner.query("INSERT INTO financial_installments(store_id,account_id,installment_number,due_date,amount_cents) VALUES ($1,$2,1,'2020-01-10',12000)", [storeA1, account]);
+
+    expect(await inA(() => svc.sendNow("PAYABLES_DUE", user))).toEqual({ queued: 1, repeated: 0, nothing: ["Loja Shopping"] });
+    expect(await inA(() => svc.sendNow("PAYABLES_DUE", user))).toEqual({ queued: 0, repeated: 1, nothing: ["Loja Shopping"] });
+    const [bills] = await messages();
+    expect(bills.body).toContain("*Atrasadas* (1) · R$ 120,00");
+    expect(bills.body).toContain(`👉 Ver no sistema: https://pdv.teste/abrir/contas?loja=${storeA1}`);
+
+    expect((await inA(() => svc.sendNow("DAILY_SUMMARY", user))).queued).toBe(2);
+    const summaries = (await messages()).filter((message) => message.kind === "DAILY_SUMMARY");
+    expect(summaries.map((message) => message.store_id).sort()).toEqual([storeA1, storeA2].sort());
+    expect(summaries[0].body).toMatch(/\*Vendas de hoje até \d{2}:\d{2}\*/);
+    expect(summaries[0].body).toContain("https://pdv.teste/abrir/vendas?loja=");
   });
 
   it("o cadastro manda a confirmação ao número; trocar só os avisos não manda de novo", async () => {
