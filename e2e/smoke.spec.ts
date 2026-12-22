@@ -112,6 +112,7 @@ test.describe.serial("fluxos essenciais", () => {
     for (const [path, heading] of [
       ["/admin/cash", "Caixas"],
       ["/admin/printers", "Impressoras"],
+      ["/admin/whatsapp", "Avisos no WhatsApp"],
       ["/admin/inventory", "Inventários"],
       ["/admin/purchases", "Pedidos de compra"],
       ["/admin/labels", "Etiquetas"],

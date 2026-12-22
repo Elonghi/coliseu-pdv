@@ -18,10 +18,14 @@ async function ensureSyncState(client: PoolClient, config: FiscalIdentityConfig)
     RETURNING id,last_nsu,max_nsu,next_sync_at`, [config.cnpj, config.environment, config.ufCode])).rows[0];
 }
 
-async function persistInvoice(client: PoolClient, stateId: string, sourceDocumentId: string, normalized: NormalizedDfe, companyCnpj: string, actorId?: string) {
+/* notify: a nota chegou pela distribuição da SEFAZ (não por importação de XML antigo). Nota nova, destinada à loja e emitida
+ * há poucos dias vira fato para o aviso "nova nota" no WhatsApp; a janela de dias evita uma enxurrada na primeira sincronização. */
+const NEW_INVOICE_NOTICE_DAYS = 7;
+
+async function persistInvoice(client: PoolClient, stateId: string, sourceDocumentId: string, normalized: NormalizedDfe, companyCnpj: string, actorId?: string, notify = false) {
   const invoice = normalized.invoice;
   if (!invoice) return null;
-  const result = await client.query<{ id: string }>(`INSERT INTO fiscal_invoices
+  const result = await client.query<{ id: string; store_id: string; inserted: boolean }>(`INSERT INTO fiscal_invoices
     (sync_state_id,source_document_id,access_key,has_full_xml,status,issuer_cnpj_cpf,issuer_name,issuer_state_registration,recipient_cnpj_cpf,recipient_name,recipient_state_registration,issue_at,authorization_at,operation_type,model,series,number,operation_nature,total_cents,protocol,xml_version)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
     ON CONFLICT (sync_state_id,access_key) DO UPDATE SET
@@ -33,8 +37,14 @@ async function persistInvoice(client: PoolClient, stateId: string, sourceDocumen
       issue_at=COALESCE(excluded.issue_at,fiscal_invoices.issue_at),authorization_at=COALESCE(excluded.authorization_at,fiscal_invoices.authorization_at),operation_type=COALESCE(excluded.operation_type,fiscal_invoices.operation_type),
       model=COALESCE(excluded.model,fiscal_invoices.model),series=COALESCE(excluded.series,fiscal_invoices.series),number=COALESCE(excluded.number,fiscal_invoices.number),operation_nature=COALESCE(excluded.operation_nature,fiscal_invoices.operation_nature),
       total_cents=COALESCE(excluded.total_cents,fiscal_invoices.total_cents),protocol=COALESCE(excluded.protocol,fiscal_invoices.protocol),xml_version=COALESCE(excluded.xml_version,fiscal_invoices.xml_version),updated_at=now()
-    RETURNING id`, [stateId, sourceDocumentId, invoice.accessKey, invoice.hasFullXml, invoice.status, invoice.issuerCnpjCpf ?? null, invoice.issuerName ?? null, invoice.issuerStateRegistration ?? null, invoice.recipientCnpjCpf ?? null, invoice.recipientName ?? null, invoice.recipientStateRegistration ?? null, invoice.issueAt ?? null, invoice.authorizationAt ?? null, invoice.operationType ?? null, invoice.model ?? null, invoice.series ?? null, invoice.number ?? null, invoice.operationNature ?? null, invoice.totalCents ?? null, invoice.protocol ?? null, invoice.xmlVersion ?? null]);
+    RETURNING id,store_id,(xmax = 0) AS inserted`, [stateId, sourceDocumentId, invoice.accessKey, invoice.hasFullXml, invoice.status, invoice.issuerCnpjCpf ?? null, invoice.issuerName ?? null, invoice.issuerStateRegistration ?? null, invoice.recipientCnpjCpf ?? null, invoice.recipientName ?? null, invoice.recipientStateRegistration ?? null, invoice.issueAt ?? null, invoice.authorizationAt ?? null, invoice.operationType ?? null, invoice.model ?? null, invoice.series ?? null, invoice.number ?? null, invoice.operationNature ?? null, invoice.totalCents ?? null, invoice.protocol ?? null, invoice.xmlVersion ?? null]);
   const invoiceId = result.rows[0].id;
+  if (notify && result.rows[0].inserted && normalizeDocument(invoice.recipientCnpjCpf) === normalizeDocument(companyCnpj)) {
+    const issuedAt = invoice.issueAt ? new Date(invoice.issueAt) : null;
+    if (!issuedAt || Number.isNaN(issuedAt.getTime()) || Date.now() - issuedAt.getTime() <= NEW_INVOICE_NOTICE_DAYS * 86_400_000) {
+      await client.query("INSERT INTO notification_events (store_id,kind,ref_id) VALUES ($1,'NEW_INVOICE',$2)", [result.rows[0].store_id, invoiceId]);
+    }
+  }
   if (invoice.hasFullXml) {
     for (const item of normalized.items) {
       await client.query(`INSERT INTO fiscal_invoice_items (invoice_id,item_number,product_code,ean,description,ncm,cfop,unit,quantity,unit_value_cents,total_cents,discount_cents,freight_cents,insurance_cents,other_cents,taxes)
@@ -90,7 +100,7 @@ async function persistDocument(client: PoolClient, stateId: string, document: { 
   const source = await client.query<{ id: string }>(`INSERT INTO fiscal_dfe_documents (sync_state_id,nsu,schema,kind,access_key,raw_xml,parsed)
     VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (sync_state_id,nsu) DO UPDATE SET schema=excluded.schema,kind=excluded.kind,access_key=excluded.access_key,raw_xml=excluded.raw_xml,parsed=excluded.parsed,received_at=now()
     RETURNING id`, [stateId, document.nsu, document.schema, normalized.kind, normalized.accessKey ?? null, document.xml, JSON.stringify(normalized.parsed)]);
-  await persistInvoice(client, stateId, source.rows[0].id, normalized, companyCnpj, actorId);
+  await persistInvoice(client, stateId, source.rows[0].id, normalized, companyCnpj, actorId, true);
   await persistEvent(client, stateId, source.rows[0].id, normalized, actorId);
 }
 

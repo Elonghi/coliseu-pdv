@@ -19,6 +19,7 @@ export default async function PlatformLayout({ children }: { children: React.Rea
         <Link href="/plataforma" className="platform-brand"><Server size={18}/><span>COLISEON</span><strong>Painel do sistema</strong></Link>
         <nav aria-label="Navegação do painel do sistema">
           <Link href="/plataforma">Lojistas</Link>
+          <Link href="/plataforma/whatsapp">WhatsApp</Link>
           {user.accountId && <Link href="/admin">Minha loja</Link>}
         </nav>
         <form action={logoutAction}><button type="submit" title="Sair"><LogOut size={16}/><span>{user.name.split(" ")[0]} · Sair</span></button></form>

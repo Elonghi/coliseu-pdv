@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { AlertTriangle, Building2, Plus, Presentation, ShieldCheck, Store, Users } from "lucide-react";
+import { AlertTriangle, Building2, MessageCircle, Plus, Presentation, ShieldCheck, Store, Users } from "lucide-react";
 import { ActionForm } from "@/components/action-form";
 import { Modal } from "@/components/modal";
 import { Badge, DateTimeCell, EmptyState, PageHeader, StatCard } from "@/components/ui";
@@ -7,6 +7,8 @@ import { requirePlatformAdmin } from "@/modules/auth/session";
 import { createAccountAction, createDemoAccountAction } from "@/modules/platform/actions";
 import { asPlatform, listAccounts } from "@/modules/platform/service";
 import { isolationStatus, migrationStatus } from "@/modules/platform/status";
+import { formatPhone } from "@/modules/whatsapp/phone";
+import { connectionView } from "@/modules/whatsapp/platform";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +36,7 @@ function NewAccountFields() {
 
 export default async function PlatformPage() {
   await requirePlatformAdmin();
-  const [accounts, isolation, migrations] = await Promise.all([asPlatform(() => listAccounts()), isolationStatus(), migrationStatus()]);
+  const [accounts, isolation, migrations, whatsapp] = await Promise.all([asPlatform(() => listAccounts()), isolationStatus(), migrationStatus(), connectionView()]);
   const stores = accounts.reduce((sum, account) => sum + account.stores, 0);
   const people = accounts.reduce((sum, account) => sum + account.users, 0);
 
@@ -82,6 +84,17 @@ export default async function PlatformPage() {
           <div>
             <b>Migrations do banco: {migrations.applied ?? "?"} de {migrations.expected ?? "?"} aplicadas</b>
             <p className="muted">{migrations.pending ? "Há migrations pendentes. No terminal do app, rode: node scripts/migrate.mjs --apply (com backup feito)." : "O banco está na versão que o código espera."}</p>
+          </div>
+        </div>
+        <div className="health-row">
+          {whatsapp.state === "open" ? <MessageCircle size={18} className="pos"/> : <AlertTriangle size={18} className="neg"/>}
+          <div>
+            <b>WhatsApp da plataforma: {!whatsapp.configured ? "não configurado" : whatsapp.state === "open" ? `conectado${whatsapp.number ? ` (${formatPhone(whatsapp.number)})` : ""}` : "desconectado"}</b>
+            <p className="muted">{whatsapp.state === "open"
+              ? "Os avisos dos lojistas estão saindo."
+              : whatsapp.configured
+                ? <>Os avisos ficam na fila até o número voltar. <Link href="/plataforma/whatsapp">Conectar com o QR Code</Link>.</>
+                : "Configure EVOLUTION_API_URL e EVOLUTION_API_KEY no Coolify para ligar os avisos."}</p>
           </div>
         </div>
       </div>

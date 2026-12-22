@@ -21,6 +21,7 @@ Sistema de frente de caixa e gestão para uma loja, com múltiplos operadores, e
 - Importação retroativa de até 100 XMLs de NF-e por lote, com validação do CNPJ, deduplicação e histórico por arquivo.
 - Entrada confirmada pelo usuário para os itens de NF-e autorizadas destinadas à loja, incluindo custo médio, quantidade, vínculo por EAN/código do fornecedor e estorno seguro em cancelamentos.
 - Menu administrativo responsivo, com barra lateral e grupos recolhíveis.
+- Avisos pelo WhatsApp (número da plataforma, via Evolution API): cada venda, resumo do dia, contas a pagar, estoque baixo ou zerado e nota fiscal nova, com os contatos e os avisos escolhidos pelo lojista.
 
 ## Desenvolvimento
 
@@ -79,6 +80,17 @@ O PDV imprime o comprovante da venda em impressoras térmicas ESC/POS (por exemp
 - Pedidos que o agente não busca em 10 minutos expiram, para o caixa não imprimir uma pilha de cupons antigos ao religar.
 
 Ordem de produção (ver `docs/RUNBOOK_MIGRACAO.md`): primeiro envio só com a migration `0021` e o `schema.ts`, aplicar a migration, depois o envio com o código. Se o código subir antes, o PDV continua vendendo sem impressão, mas a tela de impressoras depende da tabela.
+
+## Avisos pelo WhatsApp
+
+O lojista recebe no WhatsApp, pelo número da plataforma, os avisos que escolher: cada venda, resumo do dia (21h), contas a pagar que vencem hoje e atrasadas (8h), estoque baixo (pelo campo Estoque mínimo do produto), estoque zerado e nota fiscal nova chegada pela SEFAZ.
+
+- O envio é pela Evolution API v2.3.8 (Baileys), que roda no mesmo compose (`evolution-api` e `evolution-db`). O administrador do sistema conecta o número em **Painel do sistema > WhatsApp** com o QR Code; quando o número cai, a página inicial do painel avisa e é por lá que se reconecta. Desconectado, as mensagens esperam até 24 horas e depois expiram.
+- O lojista cadastra os contatos em **Configurações > Avisos no WhatsApp** (`/admin/whatsapp`): nome, número, lojas e avisos de cada um. O número é conferido no WhatsApp ao salvar (quando o número da plataforma está conectado) e recebe uma mensagem de confirmação.
+- Os fatos ficam em `notification_events`, gravados na mesma transação: gatilhos no banco para venda nova (`sales`) e para o saldo que cai e cruza o mínimo ou zera (`product_stock`, por onde passa toda baixa de estoque), e a sincronização da SEFAZ para notas novas destinadas à loja e emitidas há até 7 dias (importação de XML antigo não avisa). Uma falha ao gravar o fato nunca derruba a venda.
+- O `whatsapp-worker` (`npm run whatsapp:worker`, dono do banco) transforma os fatos em mensagens só para quem escolheu aquele aviso e aquela loja (`whatsapp_messages`), monta os avisos diários uma vez por dia (`notification_job_runs`) e envia uma de cada vez, com pausa entre elas. Número sem WhatsApp falha na hora; falha passageira tenta de novo até 5 vezes.
+- Contatos e mensagens são do lojista (RLS por conta); o painel do sistema vê a fila sem o texto das mensagens. Migration `0024_avisos_whatsapp`.
+- Desenvolvimento: `docker compose --profile whatsapp up -d evolution-api` sobe a Evolution em `http://localhost:58080`; use `EVOLUTION_API_URL` e `EVOLUTION_API_KEY` no `.env`.
 
 ## Backup, restauração e monitoramento
 

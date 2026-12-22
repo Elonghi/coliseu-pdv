@@ -69,6 +69,9 @@ services:
       SEFAZ_CERTIFICATE_PASSWORD: ${SEFAZ_CERTIFICATE_PASSWORD:-}
       SEFAZ_SYNC_INTERVAL_MINUTES: ${SEFAZ_SYNC_INTERVAL_MINUTES:-60}
       SEFAZ_MAX_BATCHES_PER_SYNC: ${SEFAZ_MAX_BATCHES_PER_SYNC:-20}
+      EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution-api:8080}
+      EVOLUTION_API_KEY: ${SERVICE_PASSWORD_64_EVOLUTION}
+      EVOLUTION_INSTANCE: ${EVOLUTION_INSTANCE:-coliseu-pdv}
     ports:
       - "${APP_PORT:-3000}:3000"
     volumes:
@@ -105,6 +108,83 @@ services:
     exclude_from_hc: true
     restart: unless-stopped
 
+  # Avisos pelo WhatsApp: transforma vendas, estoque, notas e contas a pagar em mensagens e envia pela Evolution API.
+  whatsapp-worker:
+    build:
+      context: .
+      target: worker
+    command: ["npm", "run", "whatsapp:worker"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://coliseu:${SERVICE_PASSWORD_64_POSTGRES}@db:5432/coliseu
+      EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution-api:8080}
+      EVOLUTION_API_KEY: ${SERVICE_PASSWORD_64_EVOLUTION}
+      EVOLUTION_INSTANCE: ${EVOLUTION_INSTANCE:-coliseu-pdv}
+      WHATSAPP_PAYABLES_HOUR: ${WHATSAPP_PAYABLES_HOUR:-8}
+      WHATSAPP_SUMMARY_HOUR: ${WHATSAPP_SUMMARY_HOUR:-21}
+    depends_on:
+      db:
+        condition: service_healthy
+    exclude_from_hc: true
+    restart: unless-stopped
+
+  # Evolution API: guarda a sessão do WhatsApp do número da plataforma. Só a rede interna do compose fala com ela (sem porta
+  # publicada); a conexão (QR Code) é feita pelo Painel do sistema > WhatsApp. Versão fixa: a 2.4 passa a exigir licença.
+  evolution-api:
+    image: evoapicloud/evolution-api:v2.3.8
+    environment:
+      SERVER_TYPE: http
+      SERVER_PORT: 8080
+      SERVER_URL: http://evolution-api:8080
+      AUTHENTICATION_API_KEY: ${SERVICE_PASSWORD_64_EVOLUTION}
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "true"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evolution:${SERVICE_PASSWORD_64_EVOLUTIONDB}@evolution-db:5432/evolution?schema=evolution_api
+      DATABASE_CONNECTION_CLIENT_NAME: coliseu
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "false"
+      DATABASE_SAVE_MESSAGE_UPDATE: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "false"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      DATABASE_SAVE_DATA_LABELS: "false"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+      DATABASE_SAVE_IS_ON_WHATSAPP: "true"
+      DATABASE_DELETE_MESSAGE: "true"
+      CACHE_REDIS_ENABLED: "false"
+      CACHE_LOCAL_ENABLED: "true"
+      DEL_INSTANCE: "false"
+      TELEMETRY_ENABLED: "false"
+      WEBHOOK_GLOBAL_ENABLED: "false"
+      CONFIG_SESSION_PHONE_CLIENT: Coliseon PDV
+      CONFIG_SESSION_PHONE_NAME: Chrome
+      QRCODE_LIMIT: 30
+      LOG_LEVEL: ERROR,WARN
+      LOG_BAILEYS: error
+    volumes:
+      - evolution_instances:/evolution/instances
+    depends_on:
+      evolution-db:
+        condition: service_healthy
+    exclude_from_hc: true
+    restart: unless-stopped
+
+  evolution-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: evolution
+      POSTGRES_USER: evolution
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_64_EVOLUTIONDB}
+    volumes:
+      - evolution_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evolution -d evolution"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    exclude_from_hc: true
+    restart: unless-stopped
+
   backup:
     build:
       context: .
@@ -126,3 +206,5 @@ volumes:
   postgres_data:
   product_storage:
   backup_storage:
+  evolution_instances:
+  evolution_db_data:

@@ -1,0 +1,138 @@
+import { pool } from "@/db";
+import { AppError } from "@/lib/errors";
+import { evolutionFromEnv, type ConnectionState } from "@/modules/whatsapp/evolution";
+import { isNoticeKind, noticeLabel, type NoticeKind } from "@/modules/whatsapp/kinds";
+import { normalizePhone } from "@/modules/whatsapp/phone";
+import { confirmationMessage, testMessage } from "@/modules/whatsapp/render";
+
+/* Contatos que recebem os avisos de um lojista (tela Configurações > Avisos no WhatsApp). Roda no escopo do lojista: o banco
+ * (RLS) só mostra e só grava contatos e mensagens da conta de quem está logado. As mensagens entram na fila e o worker envia. */
+
+export type ContactInput = { name: string; phone: string; events: string[]; storeIds: string[]; active?: boolean };
+export type ContactRow = {
+  id: string; name: string; phone: string; events: NoticeKind[]; store_ids: string[]; active: boolean;
+  last_status: string | null; last_error: string | null; last_at: Date | null;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const audit = (userId: string, action: string, id: string, after: unknown) =>
+  pool.query("INSERT INTO audit_logs (user_id,action,entity_type,entity_id,after) VALUES ($1,$2,'whatsapp_contact',$3,$4)", [userId, action, id, JSON.stringify(after)]);
+
+export async function listContacts() {
+  return (await pool.query<ContactRow>(
+    `SELECT c.id,c.name,c.phone,c.events,c.store_ids,c.active,m.status last_status,m.error last_error,m.created_at last_at
+     FROM whatsapp_contacts c
+     LEFT JOIN LATERAL (SELECT status,error,created_at FROM whatsapp_messages WHERE contact_id=c.id ORDER BY created_at DESC LIMIT 1) m ON true
+     ORDER BY c.active DESC,c.name`)).rows;
+}
+
+export async function recentMessages(limit = 30) {
+  return (await pool.query<{ id: string; kind: string; status: string; error: string | null; created_at: Date; sent_at: Date | null; contact_name: string | null; phone: string; store_name: string | null }>(
+    `SELECT m.id,m.kind,m.status,m.error,m.created_at,m.sent_at,c.name contact_name,m.phone,s.name store_name
+     FROM whatsapp_messages m LEFT JOIN whatsapp_contacts c ON c.id=m.contact_id LEFT JOIN stores s ON s.id=m.store_id
+     ORDER BY m.created_at DESC LIMIT $1`, [limit])).rows;
+}
+
+async function accountStores() {
+  return (await pool.query<{ id: string; name: string }>("SELECT id,name FROM stores WHERE active ORDER BY name")).rows;
+}
+
+async function accountName() {
+  return (await pool.query<{ name: string }>("SELECT name FROM accounts WHERE id=app_current_account()")).rows[0]?.name ?? "sua loja";
+}
+
+/** Confere no WhatsApp, quando o número da plataforma está conectado, e usa o número como o WhatsApp o conhece (o nono
+ * dígito varia em números antigos). Desconectado, aceita como digitado: a confirmação sai quando ele voltar. */
+async function verifiedPhone(phone: string) {
+  const evolution = evolutionFromEnv();
+  if (!evolution) return phone;
+  let state: ConnectionState;
+  try { state = await evolution.connectionState(); } catch { return phone; }
+  if (state !== "open") return phone;
+  let known: string | null;
+  try { known = await evolution.whatsappNumber(phone); } catch { return phone; }
+  if (!known) throw new AppError("Este número não tem WhatsApp. Confira o DDD e os dígitos.", 422, "WHATSAPP_NOT_FOUND");
+  return known;
+}
+
+function validate(input: ContactInput, stores: { id: string }[]) {
+  const name = input.name.trim().replace(/\s+/g, " ");
+  if (name.length < 2 || name.length > 120) throw new AppError("Informe o nome do contato (2 a 120 letras).", 422);
+  const phone = normalizePhone(input.phone);
+  if (!phone) throw new AppError("Telefone inválido. Use DDD e número, como (11) 98765-4321.", 422);
+  const events = [...new Set(input.events)].filter(isNoticeKind);
+  if (events.length !== new Set(input.events).size) throw new AppError("Aviso desconhecido.", 422);
+  const known = new Set(stores.map((store) => store.id));
+  const storeIds = [...new Set(input.storeIds.filter((id) => UUID.test(id)))];
+  if (storeIds.some((id) => !known.has(id))) throw new AppError("Loja inválida.", 422);
+  // Todas as lojas marcadas = "todas" (inclusive as que o lojista abrir depois).
+  return { name, phone, events, storeIds: storeIds.length === known.size ? [] : storeIds };
+}
+
+async function queueConfirmation(contactId: string, contact: { name: string; phone: string; events: NoticeKind[]; storeIds: string[] }, stores: { id: string; name: string }[]) {
+  const storeNames = contact.storeIds.length ? stores.filter((store) => contact.storeIds.includes(store.id)).map((store) => store.name) : [];
+  await pool.query("INSERT INTO whatsapp_messages (contact_id,phone,kind,body) VALUES ($1,$2,'CONFIRMATION',$3)",
+    [contactId, contact.phone, confirmationMessage(contact.name, await accountName(), contact.events.map(noticeLabel), storeNames)]);
+}
+
+function duplicate(error: unknown): never {
+  if ((error as { code?: string }).code === "23505") throw new AppError("Este número já está cadastrado.", 409, "WHATSAPP_DUPLICATE");
+  throw error;
+}
+
+export async function createContact(input: ContactInput, userId: string) {
+  const stores = await accountStores();
+  const data = validate(input, stores);
+  data.phone = await verifiedPhone(data.phone);
+  const id = (await pool.query<{ id: string }>(
+    "INSERT INTO whatsapp_contacts (name,phone,events,store_ids,created_by_id) VALUES ($1,$2,$3,$4,$5) RETURNING id",
+    [data.name, data.phone, data.events, data.storeIds, userId]).catch(duplicate)).rows[0].id;
+  await audit(userId, "WHATSAPP_CONTACT_CREATE", id, data);
+  await queueConfirmation(id, data, stores);
+  return id;
+}
+
+export async function updateContact(id: string, input: ContactInput, userId: string) {
+  if (!UUID.test(id)) throw new AppError("Contato não encontrado.", 404);
+  const stores = await accountStores();
+  const data = validate(input, stores);
+  const current = (await pool.query<{ phone: string }>("SELECT phone FROM whatsapp_contacts WHERE id=$1", [id])).rows[0];
+  if (!current) throw new AppError("Contato não encontrado.", 404);
+  if (data.phone !== current.phone) data.phone = await verifiedPhone(data.phone);
+  await pool.query("UPDATE whatsapp_contacts SET name=$2,phone=$3,events=$4,store_ids=$5,updated_at=now() WHERE id=$1",
+    [id, data.name, data.phone, data.events, data.storeIds]).catch(duplicate);
+  await audit(userId, "WHATSAPP_CONTACT_UPDATE", id, data);
+  // Número novo recebe a confirmação de novo; só mudar os avisos não manda nada.
+  if (data.phone !== current.phone) await queueConfirmation(id, data, stores);
+}
+
+export async function setContactActive(id: string, active: boolean, userId: string) {
+  if (!UUID.test(id)) throw new AppError("Contato não encontrado.", 404);
+  const result = await pool.query("UPDATE whatsapp_contacts SET active=$2,updated_at=now() WHERE id=$1", [id, active]);
+  if (!result.rowCount) throw new AppError("Contato não encontrado.", 404);
+  await audit(userId, active ? "WHATSAPP_CONTACT_ENABLE" : "WHATSAPP_CONTACT_DISABLE", id, {});
+}
+
+export async function deleteContact(id: string, userId: string) {
+  if (!UUID.test(id)) throw new AppError("Contato não encontrado.", 404);
+  // Mensagens ainda na fila não saem mais para quem foi excluído.
+  await pool.query("UPDATE whatsapp_messages SET status='EXPIRED',error='Contato excluído.' WHERE contact_id=$1 AND status='PENDING'", [id]);
+  const result = await pool.query<{ name: string; phone: string }>("DELETE FROM whatsapp_contacts WHERE id=$1 RETURNING name,phone", [id]);
+  if (!result.rowCount) throw new AppError("Contato não encontrado.", 404);
+  await audit(userId, "WHATSAPP_CONTACT_DELETE", id, result.rows[0]);
+}
+
+export async function queueTest(id: string, userId: string) {
+  if (!UUID.test(id)) throw new AppError("Contato não encontrado.", 404);
+  const contact = (await pool.query<{ name: string; phone: string; active: boolean }>("SELECT name,phone,active FROM whatsapp_contacts WHERE id=$1", [id])).rows[0];
+  if (!contact) throw new AppError("Contato não encontrado.", 404);
+  await pool.query("INSERT INTO whatsapp_messages (contact_id,phone,kind,body) VALUES ($1,$2,'TEST',$3)", [id, contact.phone, testMessage(contact.name, await accountName())]);
+  await audit(userId, "WHATSAPP_CONTACT_TEST", id, {});
+}
+
+/** Situação do número da plataforma, para o lojista saber se os avisos estão saindo. */
+export async function platformConnection(): Promise<ConnectionState | "disabled" | "error"> {
+  const evolution = evolutionFromEnv();
+  if (!evolution) return "disabled";
+  try { return await evolution.connectionState(); } catch { return "error"; }
+}

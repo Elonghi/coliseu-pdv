@@ -38,6 +38,8 @@ Para habilitar a distribuição de notas fiscais, cadastre como segredos:
 
 Não coloque o PFX ou sua senha no Git. O serviço `sefaz-worker` não publica portas e compartilha somente o banco com a aplicação. O controle por NSU evita consultas concorrentes e bloqueios por consumo indevido.
 
+Avisos pelo WhatsApp: a Evolution API (`evolution-api`, imagem fixa `evoapicloud/evolution-api:v2.3.8`, com o banco próprio `evolution-db`) e o `whatsapp-worker` sobem no mesmo compose, sem variável obrigatória. O Coolify gera a chave `SERVICE_PASSWORD_64_EVOLUTION` (usada pelo app, pelo worker e pela Evolution) e a senha `SERVICE_PASSWORD_64_EVOLUTIONDB`. A Evolution não publica porta nem precisa de domínio: só o app e o worker falam com ela pela rede interna. Opcionais: `EVOLUTION_INSTANCE` (padrão `coliseu-pdv`), `WHATSAPP_PAYABLES_HOUR` (padrão 8) e `WHATSAPP_SUMMARY_HOUR` (padrão 21), no fuso de São Paulo. Não troque a imagem por `latest`: a partir da 2.4 a Evolution exige ativação de licença.
+
 Após o primeiro deploy bem-sucedido, altere `SEED_ON_DEPLOY` para `false` e faça novo deploy. Assim, senhas e dados demonstrativos não são redefinidos. Atenção: o deploy **não aplica migrations**; veja `docs/RUNBOOK_MIGRACAO.md`.
 
 ## 3. Acesso direto pelo IP
@@ -73,6 +75,7 @@ Agende diariamente `docker compose -f docker-compose.coolify.yml --profile maint
 4. Faça uma venda de teste, confirme a baixa de estoque e o dashboard.
 5. Troque `SEED_ON_DEPLOY` para `false` imediatamente após o bootstrap.
 6. Em **Notas fiscais**, confirme ambiente, CNPJ, último NSU e a resposta da primeira sincronização.
+7. Em **Painel do sistema > WhatsApp**, clique em *Conectar (gerar QR Code)* e leia o QR com o WhatsApp do número da plataforma (Aparelhos conectados). O selo fica verde e a página inicial do painel mostra "WhatsApp da plataforma: conectado". Se o número cair, é por essa mesma tela que se conecta de novo.
 
 ## Rollback e operação
 
