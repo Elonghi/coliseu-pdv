@@ -129,6 +129,24 @@ suite("avisos pelo WhatsApp: fatos, mensagens, avisos diários, envio e isolamen
     expect(sent.find((message) => message.kind === "OUT_OF_STOCK")!.body).toContain("• Coca-Cola lata");
   });
 
+  it("venda de fechamento de comanda traz o nome de quem estava na comanda", async () => {
+    await contact("Ana dona", "(11) 98765-4321", ["SALE"]);
+    await owner.query("DELETE FROM whatsapp_messages");
+    await owner.query("UPDATE product_stock SET quantity=50 WHERE product_id=$1 AND store_id=$2", [coke, storeA1]);
+    await inA(() => sales.createSale({ items: [{ productId: coke, quantity: 1, discountBasisPoints: 0 }], payments: [{ methodCode: "PIX", amountAppliedCents: 1000 }] }, adminA));
+    const saleId = (await owner.query<{ id: number }>("SELECT max(id) id FROM sales")).rows[0].id;
+    const sale = (await owner.query<{ store_id: string; operator_id: string }>("SELECT store_id,operator_id FROM sales WHERE id=$1", [saleId])).rows[0];
+    const player = (await owner.query<{ id: string }>("INSERT INTO players(name,account_id) VALUES ('Carlos Mesa',$1) RETURNING id", [accountA])).rows[0].id;
+    const comanda = (await owner.query<{ id: string }>("INSERT INTO comandas(store_id,number) VALUES ($1,12) RETURNING id", [sale.store_id])).rows[0].id;
+    const session = (await owner.query<{ id: string }>(
+      "INSERT INTO comanda_sessions(store_id,comanda_id,player_id,status,opened_by_id,sale_id) VALUES ($1,$2,$3,'CLOSED',$4,$5) RETURNING id", [sale.store_id, comanda, player, sale.operator_id, saleId])).rows[0].id;
+    await owner.query("UPDATE sales SET comanda_session_id=$1 WHERE id=$2", [session, saleId]);
+    await worker.processEvents(workerDb);
+    const body = (await messages()).find((message) => message.kind === "SALE")!.body;
+    expect(body).toContain("Comanda 0012");
+    expect(body).toContain("Cliente da comanda: *Carlos Mesa*");
+  });
+
   it("contas a pagar saem às 8h com as de hoje e as atrasadas, uma vez por dia; o resumo sai às 21h", async () => {
     await contact("Ana dona", "(11) 98765-4321", ["PAYABLES_DUE", "DAILY_SUMMARY"], [storeA1]);
     await owner.query("DELETE FROM whatsapp_messages");

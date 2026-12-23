@@ -24,7 +24,7 @@ export function compose(lines: (string | null | false | undefined)[]) {
 
 export type SaleNotice = {
   storeName: string; saleId: number; createdAt: Date | string; operatorName: string; totalCents: number; discountCents: number;
-  payments: { method: string; cents: number }[]; items: { name: string; quantity: number }[]; comandaNumber?: number | null;
+  payments: { method: string; cents: number }[]; items: { name: string; quantity: number }[]; comandaNumber?: number | null; comandaPlayer?: string | null;
   link?: string | null;
 };
 
@@ -36,6 +36,7 @@ export function saleMessage(sale: SaleNotice) {
     sale.payments.length > 0 && sale.payments.map((payment) => `${payment.method} ${money(payment.cents)}`).join(" · "),
     sale.discountCents > 0 && `Desconto: ${money(sale.discountCents)}`,
     `Operador: ${sale.operatorName}${sale.comandaNumber ? ` · Comanda ${String(sale.comandaNumber).padStart(4, "0")}` : ""}`,
+    !!sale.comandaNumber && !!sale.comandaPlayer && `Cliente da comanda: *${sale.comandaPlayer}*`,
     "",
     ...items,
     "",

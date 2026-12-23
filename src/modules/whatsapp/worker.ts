@@ -35,9 +35,10 @@ async function insertMessages(client: PoolClient, messages: Outgoing[]) {
 }
 
 async function loadSale(client: PoolClient, saleId: number) {
-  const sale = (await client.query<{ id: number; created_at: Date; total_cents: number; discount_cents: number; status: string; operator_name: string; comanda_number: number | null }>(
+  const sale = (await client.query<{ id: number; created_at: Date; total_cents: number; discount_cents: number; status: string; operator_name: string; comanda_number: number | null; comanda_player: string | null }>(
     `SELECT s.id,s.created_at,s.total_cents,s.discount_cents,s.status,u.name operator_name,
-       (SELECT c.number FROM comanda_sessions cs JOIN comandas c ON c.id=cs.comanda_id WHERE cs.id=s.comanda_session_id) comanda_number
+       (SELECT c.number FROM comanda_sessions cs JOIN comandas c ON c.id=cs.comanda_id WHERE cs.id=s.comanda_session_id) comanda_number,
+       (SELECT p.name FROM comanda_sessions cs JOIN players p ON p.id=cs.player_id WHERE cs.id=s.comanda_session_id) comanda_player
      FROM sales s JOIN users u ON u.id=s.operator_id WHERE s.id=$1`, [saleId])).rows[0];
   if (!sale || sale.status !== "CONFIRMED") return null;
   const payments = (await client.query<{ method: string; cents: number }>(
@@ -76,7 +77,7 @@ export async function processEvents(db: Pool, limit = 200) {
       if (!loaded) continue;
       push(targets, event, saleMessage({
         storeName: event.store_name, saleId: loaded.sale.id, createdAt: loaded.sale.created_at, operatorName: loaded.sale.operator_name,
-        totalCents: loaded.sale.total_cents, discountCents: loaded.sale.discount_cents, comandaNumber: loaded.sale.comanda_number,
+        totalCents: loaded.sale.total_cents, discountCents: loaded.sale.discount_cents, comandaNumber: loaded.sale.comanda_number, comandaPlayer: loaded.sale.comanda_player,
         payments: loaded.payments, items: loaded.items, link: systemLink({ kind: "venda", id: loaded.sale.id }, event.store_id),
       }));
     }

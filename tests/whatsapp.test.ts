@@ -34,15 +34,21 @@ describe("textos das mensagens", () => {
   it("venda: número, total, pagamentos, operador, comanda e itens", () => {
     const text = saleMessage({
       storeName: "Loja Centro", saleId: 42, createdAt: "2026-12-22T15:30:00Z", operatorName: "Bia", totalCents: 15000, discountCents: 500,
-      payments: [{ method: "PIX", cents: 10000 }, { method: "Dinheiro", cents: 5000 }], items: [{ name: "Booster", quantity: 3 }, { name: "Coca-Cola", quantity: 1 }], comandaNumber: 7,
+      payments: [{ method: "PIX", cents: 10000 }, { method: "Dinheiro", cents: 5000 }], items: [{ name: "Booster", quantity: 3 }, { name: "Coca-Cola", quantity: 1 }], comandaNumber: 7, comandaPlayer: "João Silva",
     });
     expect(text).toContain("*Nova venda* · Loja Centro");
     expect(text).toContain("VEN-000042 · 12:30 · *R$ 150,00*");
     expect(text).toContain("PIX R$ 100,00 · Dinheiro R$ 50,00");
     expect(text).toContain("Desconto: R$ 5,00");
     expect(text).toContain("Operador: Bia · Comanda 0007");
+    expect(text).toContain("Cliente da comanda: *João Silva*");
     expect(text).toContain("• Booster ×3\n• Coca-Cola");
     expect(text).not.toMatch(/\n\n\n/);
+  });
+
+  it("venda sem comanda não traz linha de cliente", () => {
+    const text = saleMessage({ storeName: "L", saleId: 1, createdAt: "2026-12-22T15:30:00Z", operatorName: "Bia", totalCents: 100, discountCents: 0, payments: [], items: [], comandaPlayer: "João" });
+    expect(text).not.toContain("Cliente da comanda");
   });
 
   it("resumo do dia sem vendas ainda sai, dizendo que não houve venda", () => {
