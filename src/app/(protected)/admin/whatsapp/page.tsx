@@ -4,10 +4,10 @@ import { Modal } from "@/components/modal";
 import { Badge, DateTimeCell, EmptyState, PageHeader, type Tone } from "@/components/ui";
 import { pool } from "@/db";
 import { requireUser } from "@/modules/auth/session";
-import { createContactAction, deleteContactAction, sendPayablesNowAction, sendSalesNowAction, testContactAction, toggleContactAction, updateContactAction } from "@/modules/whatsapp/actions";
+import { createContactAction, deleteContactAction, resendFailedAction, resendMessageAction, sendPayablesNowAction, sendSalesNowAction, testContactAction, toggleContactAction, updateContactAction } from "@/modules/whatsapp/actions";
 import { noticeLabel, noticeOptions } from "@/modules/whatsapp/kinds";
 import { formatPhone } from "@/modules/whatsapp/phone";
-import { listContacts, platformConnection, recentMessages, type ContactRow } from "@/modules/whatsapp/service";
+import { listContacts, platformConnection, recentMessages, resendableCount, type ContactRow } from "@/modules/whatsapp/service";
 
 export const dynamic = "force-dynamic";
 
@@ -47,11 +47,12 @@ function ContactFields({ contact, stores }: { contact?: ContactRow; stores: Stor
 /* Avisos do lojista pelo WhatsApp da plataforma: quem recebe, de quais lojas e quais avisos. */
 export default async function WhatsappNoticesPage() {
   await requireUser("ADMIN");
-  const [contacts, messages, stores, connection] = await Promise.all([
+  const [contacts, messages, stores, connection, failed] = await Promise.all([
     listContacts(),
     recentMessages(),
     pool.query<Store>("SELECT id,name FROM stores WHERE active ORDER BY name").then((result) => result.rows),
     platformConnection(),
+    resendableCount(),
   ]);
   const storeName = new Map(stores.map((store) => [store.id, store.name]));
 
@@ -117,9 +118,11 @@ export default async function WhatsappNoticesPage() {
     </section>
 
     <section className="card">
-      <div className="panel-head"><div><h2 className="panel-title flex items-center gap-2"><Send size={17}/>Últimas mensagens</h2><p className="panel-desc">As 30 mais recentes. Contas a pagar saem às 8h e o resumo do dia às 21h.</p></div></div>
+      <div className="panel-head"><div><h2 className="panel-title flex items-center gap-2"><Send size={17}/>Últimas mensagens</h2><p className="panel-desc">As 30 mais recentes. Contas a pagar saem às 8h e o resumo do dia às 21h.</p></div>
+        {failed > 0 && <ActionForm action={resendFailedAction} submitLabel={`Reenviar as ${failed} que falharam`} submitVariant="ghost" inline><span/></ActionForm>}
+      </div>
       {messages.length ? <div className="table-wrap"><table>
-        <thead><tr><th>Quando</th><th>Para</th><th>Aviso</th><th>Loja</th><th>Situação</th></tr></thead>
+        <thead><tr><th>Quando</th><th>Para</th><th>Aviso</th><th>Loja</th><th>Situação</th><th className="col-actions"><span className="sr-only">Ações</span></th></tr></thead>
         <tbody>{messages.map((message) => {
           const badge = statusBadge[message.status] ?? { tone: "neutral" as Tone, label: message.status };
           return <tr key={message.id}>
@@ -128,6 +131,7 @@ export default async function WhatsappNoticesPage() {
             <td>{noticeLabel(message.kind)}</td>
             <td>{message.store_name ?? "—"}</td>
             <td><Badge tone={badge.tone} dot>{badge.label}</Badge>{message.error && message.status !== "SENT" && <small className="block text-red-700">{message.error}</small>}</td>
+            <td className="col-actions">{message.status !== "SENT" && message.contact_name && <ActionForm action={resendMessageAction} submitLabel={message.status === "PENDING" ? "Tentar agora" : "Reenviar"} submitVariant="ghost" inline><input type="hidden" name="id" value={message.id}/></ActionForm>}</td>
           </tr>;
         })}</tbody>
       </table></div> : <EmptyState icon={Send} title="Nenhuma mensagem ainda" description="Assim que um contato for cadastrado, a confirmação aparece aqui."/>}

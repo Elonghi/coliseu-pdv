@@ -183,6 +183,41 @@ suite("avisos pelo WhatsApp: fatos, mensagens, avisos diários, envio e isolamen
     expect((await one<{ status: string }>("SELECT status FROM whatsapp_messages WHERE phone='5511955555555'")).status).toBe("EXPIRED");
   });
 
+  it("reenvia na hora as mensagens que falharam ou expiraram, só do próprio lojista e de contato ativo", async () => {
+    const ana = await contact("Ana reenvio", "(11) 98765-4321", ["SALE"]);
+    await contact("Sem sinal", "(11) 95555-5555", ["SALE"]);
+    const { EvolutionError } = await import("@/modules/whatsapp/evolution");
+    let down = true;
+    const fake = {
+      connectionState: async () => "open",
+      sendText: async () => { if (down) throw new EvolutionError("Número sem WhatsApp.", 400, true); },
+    } as unknown as import("@/modules/whatsapp/evolution").EvolutionClient;
+    await worker.sendPending(workerDb, fake, { pauseMs: 0 });
+    expect((await messages()).map((message) => message.status)).toEqual(["FAILED", "FAILED"]);
+    expect(await inA(() => svc.resendableCount())).toBe(2);
+
+    // uma só: volta para a fila pronta para sair no próximo ciclo, sem erro nem tentativas antigas
+    const first = (await one<{ id: string }>("SELECT id FROM whatsapp_messages WHERE contact_id=$1", [ana])).id;
+    expect(await inA(() => svc.resendMessages(adminA, first))).toBe(1);
+    expect(await one("SELECT status,attempts,error FROM whatsapp_messages WHERE id=$1", [first])).toEqual({ status: "PENDING", attempts: 0, error: null });
+    down = false;
+    expect(await worker.sendPending(workerDb, fake, { pauseMs: 0 })).toMatchObject({ sent: 1 });
+    expect((await one<{ status: string }>("SELECT status FROM whatsapp_messages WHERE id=$1", [first])).status).toBe("SENT");
+    await expect(inA(() => svc.resendMessages(adminA, first))).rejects.toMatchObject({ code: "WHATSAPP_RESEND_REFUSED" });
+
+    // todas as que falharam; o expirado também volta
+    await owner.query("UPDATE whatsapp_messages SET status='EXPIRED',error='Não saiu em 24 horas' WHERE status='FAILED'");
+    expect(await inA(() => svc.resendMessages(adminA))).toBe(1);
+    expect(await inA(() => svc.resendMessages(adminA))).toBe(0);
+    expect(await one("SELECT count(*)::int n FROM audit_logs WHERE action='WHATSAPP_RESEND'")).toEqual({ n: 2 });
+
+    // outro lojista não alcança a mensagem; contato com avisos pausados não recebe reenvio
+    await owner.query("UPDATE whatsapp_messages SET status='FAILED',error='x' WHERE id=$1", [first]);
+    await expect(inB(() => svc.resendMessages(adminB, first))).rejects.toMatchObject({ status: 404 });
+    await inA(() => svc.setContactActive(ana, false, adminA));
+    await expect(inA(() => svc.resendMessages(adminA, first))).rejects.toMatchObject({ code: "WHATSAPP_RESEND_REFUSED" });
+  });
+
   it("cada lojista só vê e só mexe nos próprios contatos e mensagens; número repetido é recusado", async () => {
     const id = await contact("Ana dona", "(11) 98765-4321", ["SALE"]);
     await inB(() => svc.createContact({ name: "Beto", phone: "(21) 99999-0000", events: ["SALE"], storeIds: [] }, adminB));

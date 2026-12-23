@@ -4,7 +4,7 @@ import type { ActionState } from "@/modules/admin/actions";
 import { requirePlatformAdmin, requireUser } from "@/modules/auth/session";
 import { evolutionFromEnv, type ConnectionState } from "@/modules/whatsapp/evolution";
 import { connectionView, type ConnectionView } from "@/modules/whatsapp/platform";
-import { createContact, deleteContact, queueTest, sendNow, setContactActive, updateContact, type ContactInput, type SendNowKind } from "@/modules/whatsapp/service";
+import { createContact, deleteContact, queueTest, resendMessages, sendNow, setContactActive, updateContact, type ContactInput, type SendNowKind } from "@/modules/whatsapp/service";
 
 const message = (error: unknown) => error instanceof Error ? error.message : "Não foi possível concluir a operação.";
 const text = (form: FormData, name: string) => String(form.get(name) ?? "");
@@ -41,6 +41,20 @@ export async function deleteContactAction(_: ActionState, form: FormData): Promi
 export async function testContactAction(_: ActionState, form: FormData): Promise<ActionState> {
   try { const user = await requireUser("ADMIN"); await queueTest(text(form, "id"), user.id); refresh(); return { ok: "Mensagem de teste na fila: chega em alguns segundos se o WhatsApp da plataforma estiver conectado." }; }
   catch (error) { return { error: message(error) }; }
+}
+
+export async function resendMessageAction(_: ActionState, form: FormData): Promise<ActionState> {
+  try { const user = await requireUser("ADMIN"); await resendMessages(user.id, text(form, "id")); refresh(); return { ok: "Reenviando: chega em alguns segundos se o WhatsApp da plataforma estiver conectado." }; }
+  catch (error) { return { error: message(error) }; }
+}
+
+export async function resendFailedAction(): Promise<ActionState> {
+  try {
+    const user = await requireUser("ADMIN");
+    const count = await resendMessages(user.id);
+    refresh();
+    return { ok: count ? `${count} mensagem(ns) voltaram para a fila: saem em alguns segundos se o WhatsApp da plataforma estiver conectado.` : "Nenhuma mensagem com falha para reenviar." };
+  } catch (error) { return { error: message(error) }; }
 }
 
 async function sendNowAction(kind: SendNowKind): Promise<ActionState> {

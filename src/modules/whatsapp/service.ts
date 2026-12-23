@@ -172,3 +172,30 @@ export async function sendNow(kind: SendNowKind, user: Requester) {
     [user.id, kind, JSON.stringify({ queued, repeated, nothing: [...nothing] })]);
   return { queued, repeated, nothing: [...nothing] };
 }
+
+/** Põe de volta na fila, para sair já no próximo ciclo do worker (até 10 s), as mensagens que falharam, expiraram ou estão esperando a próxima tentativa.
+ * Sem `id`, reenvia todas as que falharam ou expiraram nos últimos 7 dias. Só de contato que ainda existe e está com os avisos ligados. */
+export async function resendMessages(userId: string, id?: string) {
+  if (id !== undefined && !UUID.test(id)) throw new AppError("Mensagem não encontrada.", 404);
+  const result = await pool.query<{ id: string }>(
+    `UPDATE whatsapp_messages m SET status='PENDING',attempts=0,error=NULL,next_attempt_at=now(),created_at=now()
+     FROM whatsapp_contacts c
+     WHERE c.id=m.contact_id AND c.active AND m.status IN ('FAILED','EXPIRED','PENDING')
+       AND ($1::uuid IS NULL OR m.id=$1::uuid)
+       AND ($1::uuid IS NOT NULL OR (m.status<>'PENDING' AND m.created_at>now()-interval '7 days'))
+     RETURNING m.id`, [id ?? null]);
+  if (id && !result.rowCount) {
+    const exists = (await pool.query<{ status: string }>("SELECT status FROM whatsapp_messages WHERE id=$1", [id])).rows[0];
+    if (!exists) throw new AppError("Mensagem não encontrada.", 404);
+    throw new AppError(exists.status === "SENT" ? "Esta mensagem já foi enviada." : "O contato desta mensagem foi excluído ou está com os avisos pausados.", 409, "WHATSAPP_RESEND_REFUSED");
+  }
+  if (result.rowCount) await pool.query("INSERT INTO audit_logs (user_id,action,entity_type,entity_id,after) VALUES ($1,'WHATSAPP_RESEND','whatsapp_message',$2,$3)", [userId, id ?? "todas", JSON.stringify({ count: result.rowCount })]);
+  return result.rowCount ?? 0;
+}
+
+/** Quantas mensagens o botão "Reenviar as que falharam" refaria. */
+export async function resendableCount() {
+  return (await pool.query<{ total: number }>(
+    `SELECT count(*)::int total FROM whatsapp_messages m JOIN whatsapp_contacts c ON c.id=m.contact_id AND c.active
+     WHERE m.status IN ('FAILED','EXPIRED') AND m.created_at>now()-interval '7 days'`)).rows[0].total;
+}
